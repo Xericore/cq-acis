@@ -7,10 +7,8 @@ import math
 def cylinder_seam_face(converter, face, loops, wires, geometry, original, placement, *, elliptic_sections=False):
     """Add a chart seam, retaining every oriented source curve and trim interval.
 
-    Ordinary circular/linear boundaries use generated linear UV curves. Two
-    complete elliptic plane sections additionally require an analytic support
-    and separation proof. Both paths require opposite single windings; saved
-    UV curves and general face healing are outside this operation.
+    Rims can contain circular arcs, generator segments and oblique elliptic
+    sections. Both boundaries must wind once, in opposite directions.
     """
     from OCP.BRep import BRep_Tool
     from OCP.Geom import Geom_Circle, Geom_Line, Geom_Ellipse
@@ -18,25 +16,30 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     from OCP.ShapeFix import ShapeFix_Face
     from OCP.TopAbs import TopAbs_REVERSED
     from .cadquery import CadQueryConversionError
-    from .model import EdgeEntity, VertexEntity
+    from .model import EdgeEntity, EllipseCurveEntity, StraightCurveEntity, VertexEntity
 
     if len(loops) != 2 or len(wires) != 2:
         return None
     source_surface = converter._resolve_geometry(face.surface)
-    saved_ranges = (source_surface.u_range, source_surface.v_range)
-    if elliptic_sections:
-        saved_ranges += (source_surface.profile_range,)
-    if any(r is not None and (r.lower is not None or r.upper is not None)
-           for r in saved_ranges):
-        return None
     coedges = [co for loop in loops for co in converter._coedges(loop)]
     if any(co.raw.type_name != 'coedge' or not co.pcurve.is_null for co in coedges):
         return None
     source_edges = [converter.model.resolve(co.edge) for co in coedges]
     if any(not isinstance(e, EdgeEntity) or e.raw.type_name != 'edge' for e in source_edges):
         return None
+    curves = [converter._resolve_geometry(edge.curve) for edge in source_edges]
+    elliptic_sections = elliptic_sections or any(
+        isinstance(curve, EllipseCurveEntity) and not curve.is_circle() for curve in curves)
+    saved_ranges = (source_surface.u_range, source_surface.v_range)
     if elliptic_sections:
-        _check_elliptic_sections(converter, loops, geometry, placement)
+        saved_ranges += (source_surface.profile_range,)
+    if any(r is not None and (r.lower is not None or r.upper is not None)
+           for r in saved_ranges):
+        return None
+    if elliptic_sections:
+        if any(not isinstance(curve, (EllipseCurveEntity, StraightCurveEntity)) for curve in curves):
+            return None
+        _check_elliptic_sections(converter, source_edges, curves, wires, geometry, placement)
     for source_edge in source_edges:
         vertices = [converter.model.resolve(v) for v in (source_edge.start_vertex, source_edge.end_vertex)]
         if any(not isinstance(v, VertexEntity) or v.raw.type_name != 'vertex' for v in vertices):
@@ -55,8 +58,9 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         for edge in wire.Edges():
             curve = BRep_Tool.Curve_s(edge.wrapped, 0., 0.)
             pc = BRep_Tool.CurveOnSurface_s(edge.wrapped, original.wrapped, 0., 0.)
-            if (not isinstance(curve, (Geom_Circle, Geom_Ellipse) if elliptic_sections else (Geom_Circle, Geom_Line))
-                    or pc is None or (not elliptic_sections and not isinstance(pc, Geom2d_Line))):
+            linear_uv = isinstance(curve, Geom_Line) or not elliptic_sections
+            if (not isinstance(curve, (Geom_Circle, Geom_Ellipse, Geom_Line))
+                    or pc is None or (linear_uv and not isinstance(pc, Geom2d_Line))):
                 return None
             first, last = BRep_Tool.Range_s(edge.wrapped)
             start, end = pc.Value(first), pc.Value(last)
@@ -106,32 +110,31 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     return result
 
 
-def _check_elliptic_sections(converter, loops, geometry, placement):
-    """Prove two disjoint plane sections of the same circular cylinder.
-
-    The projected major/minor axes must form a radius-R circle. Each section
-    is then a single-valued height c + a*cos(U) + b*sin(U); its full separation
-    from the other section has an analytic minimum, without sample fitting.
-    """
+def _check_elliptic_sections(converter, edges, curves, wires, geometry, placement):
+    """Check each trim on its parent cylinder, then check the two rims are disjoint."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from .cadquery import CadQueryConversionError
-    from .model import EdgeEntity, EllipseCurveEntity
+    from .model import StraightCurveEntity
     sections = []
     tol, radius = converter.tolerance, geometry.radius
-    for loop in loops:
-        coedges = converter._coedges(loop)
-        if len(coedges) != 1:
-            raise CadQueryConversionError('elliptic cylinder section must be a complete rim')
-        edge = converter._require(coedges[0].edge, EdgeEntity,
-                                  context='elliptic cylinder section')
-        curve = converter._resolve_geometry(edge.curve)
-        if not isinstance(curve, EllipseCurveEntity) or edge.start_vertex != edge.end_vertex:
-            raise CadQueryConversionError('elliptic cylinder section must be a closed ellipse')
-        if (edge.start_parameter is None or edge.end_parameter is None
-                or not math.isfinite(edge.start_parameter + edge.end_parameter)
-                or not math.isclose(abs(edge.end_parameter-edge.start_parameter), 2*math.pi,
-                                    rel_tol=0., abs_tol=1e-10)):
-            raise CadQueryConversionError('elliptic cylinder section does not retain a complete saved interval',
+    for edge, curve in zip(edges, curves):
+        if isinstance(curve, StraightCurveEntity):
+            continue
+        first, last = edge.start_parameter, edge.end_parameter
+        if first is None or last is None or not math.isfinite(first + last):
+            raise CadQueryConversionError('missing or nonfinite elliptic section interval',
                                           code='geometry.analytic_trim_mismatch')
+        span = abs(last - first)
+        full_turn = math.isclose(span, math.tau, rel_tol=0., abs_tol=1e-10)
+        if span == 0 or span > math.tau + 1e-10 or full_turn != (edge.start_vertex == edge.end_vertex):
+            raise CadQueryConversionError('elliptic section interval disagrees with its vertices',
+                                          code='geometry.analytic_trim_mismatch')
+        for t, ref in ((first, edge.start_vertex), (last, edge.end_vertex)):
+            vertex = converter._vertex_location(ref, context='elliptic cylinder section')
+            endpoint = curve.evaluate(-t if edge.reversed else t)
+            if placement.vector(endpoint - vertex).magnitude > tol:
+                raise CadQueryConversionError('elliptic section endpoint disagrees with its saved vertex',
+                                              code='geometry.analytic_trim_mismatch')
         delta = placement.point_vector(curve.center) - geometry.center
         major = placement.vector(curve.major_axis)
         normal = placement.oriented_direction(curve.normal).normalized()
@@ -146,8 +149,16 @@ def _check_elliptic_sections(converter, loops, geometry, placement):
                                           code='geometry.analytic_trim_mismatch')
         sections.append((delta.dot(geometry.axis), -radius*normal.dot(geometry.x_direction)/axial,
                          -radius*normal.dot(geometry.y_direction)/axial))
-    dc, da, db = (b-a for a, b in zip(*sections))
-    if abs(dc) - math.hypot(da, db) <= tol:
+    if len(edges) == len(sections) == 2:
+        # Complete rims have height c + a*cos(U) + b*sin(U) for all U.
+        dc, da, db = (b-a for a, b in zip(*sections))
+        separation = abs(dc) - math.hypot(da, db)
+    else:
+        # A mitre switches section planes at a vertex. Extrapolating either
+        # ellipse past its saved interval can introduce a spurious crossing.
+        distance = BRepExtrema_DistShapeShape(wires[0].wrapped, wires[1].wrapped)
+        separation = distance.Value() if distance.IsDone() else math.nan
+    if not math.isfinite(separation) or separation <= tol:
         raise CadQueryConversionError('cylinder section boundaries intersect or touch',
                                       code='geometry.analytic_trim_mismatch')
 

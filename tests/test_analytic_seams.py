@@ -57,6 +57,25 @@ def stepped_cylinder(alpha=.2, beta=3., bottom=0., low=4., high=6.):
 
 
 class CylinderSeamTests(unittest.TestCase):
+    def test_mitred_steps_preserve_half_ellipses_and_straight_generators(self):
+        for bottom in (0., 4., 4.5):
+            model = stepped_cylinder(-math.pi / 2, math.pi / 2, bottom=bottom)
+            entries = list(model.entities)
+            _, low_arc, high_arc = [e for e in entries if isinstance(e, a.EllipseCurveEntity)]
+            for curve, slope in ((low_arc, .75), (high_arc, -.75)):
+                entries[curve.index] = replace(curve, major_axis=a.Vec3(2, 0, 2*slope),
+                    normal=a.Vec3(-slope, 0, 1).normalized(), ratio=.8)
+            converter = a.CadQueryConverter(replace(model, entities=tuple(entries)), backend='occt')
+            with self.subTest(bottom=bottom):
+                if bottom:
+                    with self.assertRaises(a.CadQueryConversionError):
+                        converter._face(entries[0], _Placement(None, 1.))
+                else:
+                    face = converter._face(entries[0], _Placement(None, 1.))
+                    self.assertTrue(face.isValid())
+                    self.assertAlmostEqual(face.Area(), 20 * math.pi + 12, delta=1e-6)
+                    self.assertEqual(converter.periodic_seam_faces[0]['source_edges'], 5)
+
     def test_step_area_and_all_source_vertices_survive_chart_seam(self):
         from OCP.BRep import BRep_Tool
         for alpha, beta in ((.2, 3.), (-.3, 2.1)):
