@@ -235,7 +235,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
     };
     let version = c.word()?;
     let allowed = match container {
-        AcisContainer::Sab => version == 21800,
+        AcisContainer::Sab => matches!(version, 20800 | 21800),
         AcisContainer::AsmSab => matches!(
             version,
             22000 | 22300 | 22600 | 22700 | 22900 | 23100 | 23200
@@ -390,7 +390,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
             .map_err(|message| error(start, message))
             .and_then(|decoded| match decoded {
                 Some(entity) => Ok(Some(entity)),
-                None => decode(&mut reader, raw.clone()),
+                None => decode(&mut reader, raw.clone(), header.save_version),
             }) {
             Ok(Some(entity)) => entity,
             Ok(None) => {
@@ -550,7 +550,7 @@ impl Reader<'_> {
         }
     }
 }
-fn decode(r: &mut Reader<'_>, raw: RawEntity) -> Result<Option<Entity>> {
+fn decode(r: &mut Reader<'_>, raw: RawEntity, save_version: u32) -> Result<Option<Entity>> {
     let name = raw.type_name.clone();
     let entity = match name.as_str() {
         "body" => Entity::Body(BodyEntity {
@@ -618,7 +618,7 @@ fn decode(r: &mut Reader<'_>, raw: RawEntity) -> Result<Option<Entity>> {
             let edge = r.reference()?;
             let reversed = r.boolean()?;
             let loop_ref = r.reference()?;
-            if r.integer()? != 0 {
+            if save_version != 20800 && r.integer()? != 0 {
                 return Err(error(r.offset, "unsupported coedge selector"));
             }
             let pcurve = r.reference()?;
@@ -649,7 +649,9 @@ fn decode(r: &mut Reader<'_>, raw: RawEntity) -> Result<Option<Entity>> {
         "vertex" => {
             let pattern = r.reference()?;
             let edge = r.reference()?;
-            let _source_vertex_flag = r.integer()?;
+            if save_version != 20800 {
+                let _source_vertex_flag = r.integer()?;
+            }
             let point = r.reference()?;
             Entity::Vertex(VertexEntity {
                 raw,
