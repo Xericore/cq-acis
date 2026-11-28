@@ -8,7 +8,7 @@ shape conversion; see [usage](usage.md).
 
 | Container | Accepted save versions | Coverage limitation |
 | --- | --- | --- |
-| ACIS BinaryFile, 4-byte words | 21800 | Limited native fixture coverage |
+| ACIS BinaryFile, 4-byte words | 20800, 21800 | Includes 20800 payloads from AutoCAD 2004-format DWG solids |
 | ASM BinaryFile4 | 22000, 22300, 22600, 22700, 22900, 23200 | Version acceptance does not imply support for all geometry layouts |
 | ASM BinaryFile8 | Same ASM versions as above | Synthetic framing coverage only; no native eight-byte fixture validated |
 

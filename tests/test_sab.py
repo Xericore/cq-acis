@@ -1,11 +1,40 @@
 from pathlib import Path
 import unittest
-from cq_acis import RawEntity, parse_sab_model, to_cadquery
+from cq_acis import CoedgeEntity, RawEntity, VertexEntity, parse_sab_model, to_cadquery
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestSab(unittest.TestCase):
+    def test_20800_topology_and_source_spans(self):
+        # ODA File Converter saved our companion SAT solid as an ACAD2004 DWG.
+        # The fixture is the 3DSOLID acis_data extracted by LibreDWG dwgread.
+        path = ROOT / 'tests/fixtures/mitred_cylinder_20800.sab'
+        data = path.read_bytes()
+        model = parse_sab_model(data, source_id=path.name)
+        self.assertEqual(model.metadata.save_version, 20800)
+        self.assertEqual(len(model.bodies()), 1)
+        self.assertEqual([e.type_name for e in model.entities if isinstance(e, RawEntity)], ['asmheader'])
+        coedges = [e for e in model.entities if isinstance(e, CoedgeEntity)]
+        vertices = [e for e in model.entities if isinstance(e, VertexEntity)]
+        self.assertEqual((len(coedges), len(vertices)), (8, 3))
+        for use in coedges:
+            self.assertTrue(use.pcurve.is_null)
+            self.assertEqual(model.resolve(use.partner_coedge).edge, use.edge)
+        for vertex in vertices:
+            self.assertEqual(model.resolve(vertex.point).raw.type_name, 'point')
+        for entity in model.entities:
+            raw = entity if isinstance(entity, RawEntity) else entity.raw
+            self.assertEqual(raw.source.source_id, path.name)
+            self.assertEqual(raw.raw_data, data[raw.source.start_offset:raw.source.end_offset])
+
+        # Relabelling these older records as 21800 must expose the missing fields.
+        newer = parse_sab_model(data[:15] + (21800).to_bytes(4, 'little') + data[19:])
+        self.assertEqual({newer.entities[d.entity_index].type_name for d in newer.diagnostics
+                          if d.code == 'sab.entity_schema_unsupported'}, {'coedge', 'vertex'})
+        with self.assertRaisesRegex(ValueError, 'unsupported SAB save version 20800'):
+            parse_sab_model(b'ASM BinaryFile4' + data[15:])
+
     def test_public_cubes_geometry_and_exact_source_spans(self):
         for version in (21800, 22300):
             path = ROOT / f'corpus/data/ezdxf/cube_asm_sab_{version}.sab'

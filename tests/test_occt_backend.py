@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -79,6 +80,34 @@ class TestBackendSelection(unittest.TestCase):
 
 @unittest.skipUnless(OCP_AVAILABLE, "OCP is not installed")
 class TestOcctConversion(unittest.TestCase):
+    def test_mitred_cylinder_from_sat_and_20800_sab(self) -> None:
+        from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+        from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Ellipse
+
+        fixtures = ROOT / 'tests' / 'fixtures'
+        for name, parse in [('mitred_cylinder_700.sat', parse_sat_model),
+                            ('mitred_cylinder_20800.sab', parse_sab_model)]:
+            with self.subTest(name=name):
+                shape, = convert_model_occt(parse((fixtures / name).read_bytes()))
+                self.assertIsInstance(shape, TopoDS_Solid)
+                self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                solid = occt.Solid(shape)
+                # Radius 2, flat base, and a roof at z = 5 - 0.75 * abs(y).
+                self.assertAlmostEqual(solid.Volume(), 20 * math.pi - 8, delta=1e-6)
+                self.assertAlmostEqual(solid.Area(), 29 * math.pi - 12, delta=1e-6)
+                self.assertEqual(len(solid.Faces()), 4)
+                surfaces = [BRepAdaptor_Surface(f.wrapped) for f in solid.Faces()]
+                cylinder, = [s.Cylinder() for s in surfaces if s.GetType() == GeomAbs_Cylinder]
+                self.assertAlmostEqual(cylinder.Radius(), 2)
+                self.assertEqual(cylinder.Axis().Direction().Coord(), (0., 0., 1.))
+                arcs = [BRepAdaptor_Curve(e.wrapped) for e in solid.Edges()]
+                ellipses = [arc for arc in arcs if arc.GetType() == GeomAbs_Ellipse]
+                self.assertEqual(len(ellipses), 2)
+                for arc in ellipses:
+                    self.assertAlmostEqual(arc.Ellipse().MajorRadius(), 2.5)
+                    self.assertAlmostEqual(arc.Ellipse().MinorRadius(), 2)
+                    self.assertAlmostEqual(arc.LastParameter() - arc.FirstParameter(), math.pi)
+
     def test_public_cubes_become_valid_topods_solids(self) -> None:
         for name, model in cube_models():
             with self.subTest(name=name):

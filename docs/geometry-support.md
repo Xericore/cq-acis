@@ -55,6 +55,12 @@ checked at the source model precision. If the kernel reverses every physical
 boundary together, the complete face sense is restored before verification;
 individual reversals or changed curves are rejected.
 
+A circular cylinder can also end in a mitre formed by partial ellipses on
+different planes. Each elliptic arc must lie on the cylinder and meet its
+saved endpoints. The two winding rims must stay apart over their trimmed
+edges. The converted face retains the cylinder, the elliptic arcs, and any
+straight generator segments in the rims.
+
 A second profile accepts two complete coaxial circular rims and ordinary paired
 straight-edge loops on one interior cylinder generator. The source edges become
 segments of the chart seam, with two opposite uses each. Connecting seam segments
