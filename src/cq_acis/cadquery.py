@@ -2609,6 +2609,7 @@ class CadQueryConverter:
 
     def _face(self, face: FaceEntity, placement: _Placement):
         self._row_join_candidates = []
+        prior_seam_refusals = len(self.periodic_seam_refusals)
         surface = self._resolve_geometry(face.surface)
         if not isinstance(surface, (PlaneSurfaceEntity, ConeSurfaceEntity, SphereSurfaceEntity, TorusSurfaceEntity, BSplineSurfaceEntity)):
             if surface is None:
@@ -2655,8 +2656,10 @@ class CadQueryConverter:
             # A stored fit collapsing a band of end pole rows; fallback only (_singular_rows).
             from ._singular_rows import close_collapsed_rows
             result = close_collapsed_rows(self, face, surface, loops, placement, result)
-        if not result.isValid() and isinstance(surface, ConeSurfaceEntity):
+        if (not result.isValid() and isinstance(surface, ConeSurfaceEntity)
+                and len(self.periodic_seam_refusals) == prior_seam_refusals):
             # Only for a face nothing above could build: two rims with holes.
+            # Do not reinterpret a boundary the qualified seam path refused.
             holed = self._cone_band_with_holes(face, surface, loops, placement)
             if holed is not None:
                 result = holed

@@ -10,7 +10,7 @@ from test_m4_geometry import raw, cone
 N, R = a.NULL_REF, a.EntityRef
 
 
-def stepped_cylinder(alpha=.2, beta=3., bottom=0., low=4., high=6.):
+def stepped_cylinder(alpha=.2, beta=3., bottom=0., low=4., high=6., *, split_base=False):
     """Radius two; upper rim has two horizontal arcs and two vertical steps."""
     surface = cone(major_axis=a.Vec3(2, 0, 0), reference_radius=2,
                    parameter_scale=2, sin_half_angle=0., cos_half_angle=1.)
@@ -49,7 +49,11 @@ def stepped_cylinder(alpha=.2, beta=3., bottom=0., low=4., high=6.):
     def point(u, z):
         return a.Vec3(2*math.cos(u), 2*math.sin(u), z)
 
-    ring(2, [point(0., bottom)], [('circle', 0., 2*math.pi, bottom)], False)
+    if split_base:
+        ring(2, [point(0., bottom), point(math.pi, bottom)],
+             [('circle', 0., math.pi, bottom), ('circle', math.pi, 2*math.pi, bottom)], False)
+    else:
+        ring(2, [point(0., bottom)], [('circle', 0., 2*math.pi, bottom)], False)
     ring(3, [point(alpha, low), point(beta, low), point(beta, high), point(alpha, high)],
          [('circle', alpha, beta, low), ('line', 0., 0., 0.),
           ('circle', beta, alpha+2*math.pi, high), ('line', 0., 0., 0.)], True)
@@ -75,6 +79,51 @@ class CylinderSeamTests(unittest.TestCase):
                     self.assertTrue(face.isValid())
                     self.assertAlmostEqual(face.Area(), 20 * math.pi + 12, delta=1e-6)
                     self.assertEqual(converter.periodic_seam_faces[0]['source_edges'], 5)
+
+    def test_mitred_seam_does_not_land_on_an_existing_rim_vertex(self):
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+        # A half-ellipse intersects the chart cut at a joint in the rim.
+        model = stepped_cylinder(0., math.pi, split_base=True)
+        entries = list(model.entities)
+        _, _, low_arc, high_arc = [e for e in entries if isinstance(e, a.EllipseCurveEntity)]
+        for curve, slope in ((low_arc, .25), (high_arc, -.25)):
+            entries[curve.index] = replace(curve, major_axis=a.Vec3(2, 0, 2*slope),
+                normal=a.Vec3(-slope, 0, 1).normalized(), ratio=1 / math.hypot(1, slope))
+        # Move the four saved vertices onto the two changed sections and adjust
+        # the generator segment clocks, without welding any vertices together.
+        for entry in model.entities:
+            if isinstance(entry, a.PointEntity) and entry.location.z:
+                p = entry.location
+                entries[entry.index] = replace(entry, location=a.Vec3(p.x, p.y,
+                    p.z + (.25 if p.z == 4. else -.25) * p.x))
+        for edge in (e for e in model.entities if isinstance(e, a.EdgeEntity)):
+            curve = entries[edge.curve.index]
+            if isinstance(curve, a.StraightCurveEntity):
+                points = []
+                for ref in (edge.start_vertex, edge.end_vertex):
+                    vertex = entries[ref.index]
+                    assert isinstance(vertex, a.VertexEntity)
+                    point = entries[vertex.point.index]
+                    assert isinstance(point, a.PointEntity)
+                    points.append(point.location)
+                start, end = points
+                entries[curve.index] = replace(curve, origin=start)
+                entries[edge.index] = replace(edge, end_parameter=(end-start).magnitude)
+
+        converter = a.CadQueryConverter(replace(model, entities=tuple(entries)), backend='occt')
+        source = entries[0]
+        assert isinstance(source, a.FaceEntity)
+        face = converter._face(source, _Placement(None, 1.))
+        self.assertTrue(face.isValid())
+        (seam,) = (edge for edge in face.Edges() if BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped))
+        for vertex in face.Vertices():
+            if any(math.dist(vertex.toTuple(), (p.location.x, p.location.y, p.location.z)) <= converter.tolerance
+                   for p in entries if isinstance(p, a.PointEntity)):
+                distance = BRepExtrema_DistShapeShape(vertex.wrapped, seam.wrapped)
+                self.assertTrue(distance.IsDone())
+                self.assertGreater(distance.Value(), converter.tolerance)
 
     def test_step_area_and_all_source_vertices_survive_chart_seam(self):
         from OCP.BRep import BRep_Tool
