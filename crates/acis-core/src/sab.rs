@@ -87,6 +87,8 @@ struct Cursor<'a> {
     width: usize,
     limits: &'a SabLimits,
     tokens: usize,
+    /// String values whose bytes are not UTF-8 (kept as their token bytes).
+    undecoded_strings: usize,
 }
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -117,12 +119,22 @@ impl<'a> Cursor<'a> {
     fn f64(&mut self) -> Result<f64> {
         Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
+    /// A record or subtype identifier. These are always UTF-8.
     fn text(&mut self, length: usize) -> Result<String> {
+        let start = self.pos;
+        self.string_value(length)?
+            .ok_or_else(|| error(start, "invalid UTF-8"))
+    }
+    /// A string value. The writer stores it in the code page of the machine
+    /// that saved the file, so the bytes need not be UTF-8. `None` leaves the
+    /// decision to the caller; no encoding is guessed here.
+    fn string_value(&mut self, length: usize) -> Result<Option<String>> {
         if length > self.limits.max_string_bytes {
             return Err(error(self.pos, "string exceeds limit"));
         }
-        let start = self.pos;
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| error(start, "invalid UTF-8"))
+        Ok(std::str::from_utf8(self.take(length)?)
+            .ok()
+            .map(str::to_owned))
     }
     fn name(&mut self) -> Result<String> {
         let mut names = Vec::new();
@@ -162,7 +174,15 @@ impl<'a> Cursor<'a> {
                 };
                 let len =
                     usize::try_from(len).map_err(|_| error(start, "negative string length"))?;
-                Value::Text(self.text(len)?)
+                match self.string_value(len)? {
+                    Some(text) => Value::Text(text),
+                    None => {
+                        // Kept as the token's bytes: lossless, and never
+                        // mistaken for one of the format's own keywords.
+                        self.undecoded_strings += 1;
+                        Value::Opaque
+                    }
+                }
             }
             10 => Value::Bool(true),
             11 => Value::Bool(false),
@@ -208,6 +228,12 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// ASM save versions admitted by [`parse_sab`]: the ones seen in files. The
+/// numbers in between (22100, 22400) have not been seen and are refused.
+pub const ASM_SAVE_VERSIONS: [i64; 11] = [
+    22000, 22200, 22300, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200,
+];
+
 /// Read only explicitly admitted save formats; individual entity schemas must
 /// also consume their complete field sequence. Unknown entities remain raw.
 pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<SabDocument> {
@@ -232,14 +258,12 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
         width,
         limits,
         tokens: 0,
+        undecoded_strings: 0,
     };
     let version = c.word()?;
     let allowed = match container {
         AcisContainer::Sab => matches!(version, 20800 | 21800),
-        AcisContainer::AsmSab => matches!(
-            version,
-            22000 | 22300 | 22600 | 22700 | 22900 | 23100 | 23200
-        ),
+        AcisContainer::AsmSab => ASM_SAVE_VERSIONS.contains(&version),
         _ => false,
     };
     if !allowed {
@@ -444,6 +468,18 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
     }
     if entities.first().map(|e| e.raw().type_name.as_str()) != Some("asmheader") {
         return Err(error(header.data_offset, "expected asmheader record zero"));
+    }
+    if c.undecoded_strings > 0 {
+        let count = c.undecoded_strings;
+        diagnostics.push(AcisDiagnostic {
+            code: "sab.string_not_utf8".into(),
+            message: format!(
+                "{count} string value{} not UTF-8; the original bytes are retained",
+                if count == 1 { " is" } else { "s are" }
+            ),
+            entity_index: None,
+            source: None,
+        });
     }
     if opaque_count > 0 {
         diagnostics.push(AcisDiagnostic {

@@ -91,16 +91,144 @@ fn every_truncation_without_history_is_rejected() {
     assert!(parse(&unknown).unwrap_err().message.contains("unsupported"));
 }
 #[test]
+fn asm_save_versions_are_the_observed_ones_and_nothing_between() {
+    let data = fixture(4, 0, None);
+    for version in ASM_SAVE_VERSIONS {
+        let mut admitted = data.clone();
+        admitted[15..19].copy_from_slice(&(version as i32).to_le_bytes());
+        assert_eq!(
+            parse(&admitted).unwrap().header.save_version as i64,
+            version
+        );
+    }
+    assert_eq!(
+        ASM_SAVE_VERSIONS,
+        [22000, 22200, 22300, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200]
+    );
+    // The series runs in steps of 100, but a number is admitted only after a
+    // file with it has been read; the gaps stay closed.
+    for version in [21900_i32, 22100, 22400, 23300, 22801, 23001] {
+        let mut refused = data.clone();
+        refused[15..19].copy_from_slice(&version.to_le_bytes());
+        let message = parse(&refused).unwrap_err().message;
+        assert!(
+            message.contains("unsupported SAB save version"),
+            "{message}"
+        );
+    }
+}
+#[test]
 fn unknown_tags_bad_lengths_and_unbalanced_scopes_fail() {
     for fields in [
         vec![255],
         vec![16],
         vec![15],
         vec![9, 255, 255, 255, 255],
-        vec![7, 2, 255, 255],
+        vec![7, 3, 255, 255],
     ] {
         assert!(parse(&fixture(4, 0, Some(("future", fields)))).is_err());
     }
+}
+#[test]
+fn string_values_outside_utf8_keep_their_bytes() {
+    // A note typed on a machine whose code page is not UTF-8: the two high
+    // bytes are one character in code page 932 and no character in UTF-8.
+    let note = [b'M', 0x82, 0xcb];
+    for width in [4, 8] {
+        let mut fields = vec![7, 3];
+        fields.extend(note);
+        fields.extend([8, 3, 0]);
+        fields.extend(note);
+        for tag in [9, 18] {
+            fields.push(tag);
+            word(&mut fields, 3, width);
+            fields.extend(note);
+        }
+        fields.extend([7, 2, b'o', b'k']);
+        let data = fixture(width, 0, Some(("future-attrib", fields.clone())));
+        let doc = parse(&data).unwrap();
+        let raw = doc.model.entities()[1].raw();
+        // Each undecoded value is its whole token, so the record can be put
+        // back together from its values; the decodable neighbour is a string.
+        let tokens: Vec<u8> = raw.values[..4]
+            .iter()
+            .flat_map(|value| match value {
+                AcisValue::Bytes(bytes) => bytes.clone(),
+                other => panic!("expected the token bytes, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(tokens, fields[..fields.len() - 4]);
+        assert_eq!(raw.values[4], AcisValue::String("ok".into()));
+        assert_eq!(raw.values.len(), 5);
+        let span = raw.source.as_ref().unwrap();
+        assert_eq!(
+            raw.raw_data.as_deref(),
+            Some(&data[span.start_offset..span.end_offset])
+        );
+        let found: Vec<_> = doc
+            .model
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "sab.string_not_utf8")
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .message
+                .starts_with("4 string values are not UTF-8"),
+            "{}",
+            found[0].message
+        );
+    }
+    let one = fixture(4, 0, Some(("future-attrib", vec![7, 2, 0x82, 0xcb])));
+    let doc = parse(&one).unwrap();
+    assert!(doc
+        .model
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.starts_with("1 string value is not UTF-8")));
+    // Plain files say nothing.
+    let plain = parse(&fixture(
+        4,
+        0,
+        Some(("future-attrib", vec![7, 2, b'o', b'k'])),
+    ))
+    .unwrap();
+    assert!(plain
+        .model
+        .diagnostics()
+        .iter()
+        .all(|d| d.code != "sab.string_not_utf8"));
+}
+#[test]
+fn identifiers_and_header_strings_must_still_be_utf8() {
+    let data = fixture(4, 0, Some(("future", vec![])));
+    let at = |needle: &[u8]| {
+        data.windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap()
+    };
+    // Record identifier.
+    let mut record = data.clone();
+    record[at(b"future")] = 0xff;
+    assert!(parse(&record)
+        .unwrap_err()
+        .message
+        .contains("invalid UTF-8"));
+    // Header string (the product name).
+    let mut header = data.clone();
+    header[at(b"test")] = 0xff;
+    assert!(parse(&header).is_err());
+    // The size limit applies to a value whatever its bytes are.
+    let limits = SabLimits {
+        max_string_bytes: 2,
+        ..SabLimits::default()
+    };
+    let long = fixture(4, 0, Some(("future", vec![7, 3, 0x82, 0xcb, 0x82])));
+    let message = parse_sab(&long, "test-domain", &limits)
+        .unwrap_err()
+        .message;
+    assert!(message.contains("string exceeds limit"), "{message}");
 }
 #[test]
 fn references_cannot_resolve_into_opaque_history() {

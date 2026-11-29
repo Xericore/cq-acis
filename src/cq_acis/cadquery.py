@@ -224,6 +224,9 @@ BACKENDS = ("auto", "cadquery", "occt")
 # Boundaries of a face on a stored fit are accepted within this multiple of
 # the fit tolerance saved with it (plus the model tolerance).
 _STORED_FIT_MARGIN = 2.0
+# UV samples per boundary edge when the wires of a face on a periodic support
+# are compared; the comparison only orders the wires and counts whole periods.
+_PATCH_SAMPLES = 16
 
 
 def _load_backend(backend: str):
@@ -276,6 +279,8 @@ class CadQueryConverter:
         self.degenerate_edges: list[dict] = []
         self.analytic_trim_faces: list[dict] = []
         self.periodic_seam_faces: list[dict] = []
+        self.periodic_patch_faces: list[dict] = []
+        self.revolution_hole_faces: list[dict] = []
         self.cylinder_slit_faces: list[dict] = []
         self.shell_closure_checks: list[dict] = []
         self.tolerant_endpoints: list[dict] = []
@@ -1656,23 +1661,20 @@ class CadQueryConverter:
             radius,
         )
 
-    def _is_full_revolution_face(self, loops: tuple[LoopEntity, ...]) -> bool:
-        if len(loops) != 2:
+    def _is_section_loop(self, loop: LoopEntity) -> bool:
+        """One closed circle or ellipse: a complete section of a revolved support."""
+        coedges = self._coedges(loop)
+        if len(coedges) != 1:
             return False
-        for loop in loops:
-            coedges = self._coedges(loop)
-            if len(coedges) != 1:
-                return False
-            edge = self._require(
-                coedges[0].edge, EdgeEntity, context=f"loop ${loop.index}"
-            )
-            curve = self._resolve_geometry(edge.curve)
-            if (
-                not isinstance(curve, EllipseCurveEntity)
-                or edge.start_vertex.index != edge.end_vertex.index
-            ):
-                return False
-        return True
+        edge = self._require(
+            coedges[0].edge, EdgeEntity, context=f"loop ${loop.index}"
+        )
+        curve = self._resolve_geometry(edge.curve)
+        return (isinstance(curve, EllipseCurveEntity)
+                and edge.start_vertex.index == edge.end_vertex.index)
+
+    def _is_full_revolution_face(self, loops: tuple[LoopEntity, ...]) -> bool:
+        return len(loops) == 2 and all(self._is_section_loop(loop) for loop in loops)
 
     def _reverse_face(self, face):
         from OCP.TopoDS import TopoDS
@@ -1748,6 +1750,12 @@ class CadQueryConverter:
                                               elliptic_sections=oblique_sections)
                 if repaired is not None:
                     result = repaired
+            if not result.isValid() and not isosections:
+                # Only a face the constructions above could not build is
+                # rebuilt as a patch; what they build is left as it is.
+                placed = self._patch_face(face, loops, wires, geometry)
+                if placed is not None:
+                    result = placed
         except CadQueryConversionError:
             raise
         except Exception as error:
@@ -1757,6 +1765,302 @@ class CadQueryConverter:
         if face.reversed != surface.reversed:
             result = self._reverse_face(result)
         return result
+
+    def _record_marks(self):
+        """Where the record lists and UV counters stand, to undo a trial."""
+        return ({name: len(value) for name, value in vars(self).items() if isinstance(value, list)},
+                (self.pcurve_count, self.pcurve_max_deviation))
+
+    def _drop_records(self, marks) -> None:
+        lists, scalars = marks
+        for name, length in lists.items():
+            del getattr(self, name)[length:]
+        self.pcurve_count, self.pcurve_max_deviation = scalars
+
+    def _trial(self, build):
+        """Run a construction that only measures, and drop the records it left."""
+        marks = self._record_marks()
+        try:
+            return build()
+        finally:
+            self._drop_records(marks)
+
+    def _chart_slack(self, geometry) -> tuple[float, float]:
+        """Roundoff allowed when UV boxes are compared: an angle and a length."""
+        return max(1e-9, self.tolerance / max(geometry.radius, 1.0)), self.tolerance
+
+    def _wire_chart(self, wire, surface):
+        """UV box of a wire that does not wind around ``surface``, and its UV curves.
+
+        Returns ``(lower, upper, curves, area)``; ``None`` when an edge has no
+        UV curve on the surface or the wire winds around it. An edge used
+        twice by the wire is listed once: it has one stored UV curve. ``area``
+        is the signed UV area the wire encloses (Green's theorem over its
+        oriented edges): positive when the wire runs counterclockwise in the
+        chart, as the boundary of a forward face does, negative for a hole.
+        """
+        from OCP.BRep import BRep_Tool
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        lower, upper = [math.inf, math.inf], [-math.inf, -math.inf]
+        winding, area, seen, stored = 0.0, 0.0, [], []
+        explorer = TopExp_Explorer(wire.wrapped, TopAbs_EDGE)
+        while explorer.More():
+            edge = TopoDS.Edge_s(explorer.Current())
+            explorer.Next()
+            first, last = BRep_Tool.Range_s(edge)
+            pcurve = BRep_Tool.CurveOnSurface_s(edge, surface, edge.Location(), 0., 0.)
+            if pcurve is None:
+                return None
+            sense = -1.0 if edge.Orientation() == TopAbs_REVERSED else 1.0
+            points = []
+            for step in range(_PATCH_SAMPLES + 1):
+                point = pcurve.Value(first + (last - first) * step / _PATCH_SAMPLES)
+                points.append((point.X(), point.Y()))
+                for axis, value in enumerate(points[-1]):
+                    lower[axis] = min(lower[axis], value)
+                    upper[axis] = max(upper[axis], value)
+            winding += sense * (points[-1][0] - points[0][0])
+            area += sense * sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:])) / 2
+            if not any(edge.IsSame(other) for other in seen):
+                seen.append(edge)
+                stored.append(pcurve)
+        if abs(winding) > 1e-9:
+            return None
+        return lower, upper, stored, area
+
+    @staticmethod
+    def _seam_turn(spans, period: float, margin: float):
+        """Angle by which a chart must turn so that its seam misses every span.
+
+        ``spans`` are ``(lower, upper)`` angles of the holes. Returns 0.0 when
+        the seam already misses them, the middle of the widest free arc
+        otherwise, and ``None`` when the holes leave no free arc.
+        """
+        arcs = []
+        for lower, upper in spans:
+            length = upper - lower
+            if length >= period - 2 * margin:
+                return None
+            arcs.append(((lower - margin) % period, length + 2 * margin))
+        if all(start + length < period for start, length in arcs):
+            return 0.0
+        # Walk the arcs in order from the end of the one that crosses the seam.
+        arcs.sort()
+        best, reach = (0.0, 0.0), max(start + length for start, length in arcs) - period
+        for start, length in arcs:
+            if start - reach > best[1]:
+                best = (reach, start - reach)
+            reach = max(reach, start + length)
+        if best[1] <= 2 * margin:
+            return None
+        return best[0] + best[1] / 2
+
+    def _cone_band_with_holes(self, face, surface, loops, placement):
+        """Two complete rims and holes on a circular cylinder or cone.
+
+        The rims are built as the face that has only them, which gives the
+        chart its seam. Every other loop must be a hole: it does not wind
+        around the axis and stays between the rims. A circular support can be
+        turned about its axis without moving a point of it, so the chart is
+        turned until the seam passes between the holes, and each hole is moved
+        by whole periods into the chart. No 3D curve, vertex or trim interval
+        changes.
+
+        Returns ``None`` when the face has another shape, carries saved charts
+        or UV curves, or when the holes leave the seam no free arc. A face that
+        is not built leaves no record behind.
+        """
+        marks = self._record_marks()
+        try:
+            result = self._holed_band(face, surface, loops, placement)
+        except Exception:  # OCP raises unrelated Standard_* classes.
+            result = None
+        if result is None:
+            self._drop_records(marks)
+        return result
+
+    def _holed_band(self, face, surface, loops, placement):
+        from dataclasses import replace
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.BRepTools import BRepTools
+        from OCP.TopAbs import TopAbs_FORWARD
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Vec2d
+        if len(loops) < 3 or any(
+                bound is not None and (bound.lower is not None or bound.upper is not None)
+                for bound in (surface.profile_range, surface.u_range, surface.v_range)):
+            return None
+        rims, holes = [], []
+        for loop in loops:
+            coedges = self._coedges(loop)
+            if any(co.raw.type_name != "coedge" or not co.pcurve.is_null for co in coedges):
+                return None
+            (rims if len(coedges) == 1 and self._is_section_loop(loop) else holes).append(loop)
+        if len(rims) != 2 or not holes:
+            return None
+        period = 2 * math.pi
+
+        def seam_turn(chart_surface):
+            geometry = self._cone_geometry(face, chart_surface, placement)
+            spans = []
+            for loop in holes:
+                chart = self._wire_chart(self._wire(loop, placement, geometry), geometry.surface)
+                if chart is None:
+                    return None
+                spans.append((chart[0][0], chart[1][0]))
+            return self._seam_turn(spans, period, 16 * self._chart_slack(geometry)[0])
+
+        turn = self._trial(lambda: seam_turn(surface))
+        if turn is None:
+            return None
+        if turn:
+            # The sense of the chart angle about the saved axis is not
+            # assumed: the turn that frees the seam is the one kept.
+            axis = surface.axis.normalized()
+            for angle in (turn, -turn):
+                major = (surface.major_axis * math.cos(angle)
+                         + axis.cross(surface.major_axis) * math.sin(angle))
+                turned = replace(surface, major_axis=major)
+                if self._trial(lambda: seam_turn(turned)) == 0.0:
+                    surface, turn = turned, angle
+                    break
+            else:
+                return None
+        band = TopoDS.Face_s(self._cone_face(face, surface, tuple(rims), placement).wrapped)
+        # Holes are added to the band as a forward face of its chart; the
+        # sense the band was given is put back at the end.
+        sense = band.Orientation()
+        forward = TopoDS.Face_s(band.Oriented(TopAbs_FORWARD))
+        support = BRep_Tool.Surface_s(forward)
+        if (not self.cq.Face(forward).isValid() or not support.IsUPeriodic()
+                or not forward.Location().IsIdentity()):
+            return None
+        geometry = replace(self._cone_geometry(face, surface, placement), surface=support)
+        lower_u, upper_u, lower_v, upper_v = BRepTools.UVBounds_s(forward)
+        slack = self._chart_slack(geometry)
+        builder = BRepBuilderAPI_MakeFace(forward)
+        moved = []
+        for loop in holes:
+            wire = self._wire(loop, placement, geometry)
+            chart = self._wire_chart(wire, support)
+            if chart is None:
+                return None
+            lower, upper, curves, area = chart
+            periods = -math.floor((lower[0] - lower_u + slack[0]) / period)
+            if (upper[0] + periods * period > upper_u + slack[0]
+                    or lower[1] < lower_v - slack[1] or upper[1] > upper_v + slack[1]
+                    or abs(area) <= slack[0] * slack[1]):
+                return None
+            if periods:
+                for pcurve in curves:
+                    pcurve.Translate(gp_Vec2d(periods * period, 0.))
+                moved.append({"loop": loop.index, "periods": periods})
+            # The rims of the band come from its chart, not from a source
+            # wire, so the direction of a hole is read from the chart: a
+            # hole of a forward face runs clockwise in UV.
+            builder.Add(TopoDS.Wire_s(wire.wrapped.Reversed()) if area > 0 else wire.wrapped)
+        result = self.cq.Face(TopoDS.Face_s(builder.Face().Oriented(sense)))
+        if not result.isValid():
+            return None
+        self.revolution_hole_faces.append({
+            "face": face.index, "rim_loops": [loop.index for loop in rims],
+            "hole_loops": [loop.index for loop in holes], "chart_turn": turn, "moved": moved,
+            "method": "rims as a seam face; holes placed by a turn of the circular chart "
+                      "and whole-period UV translation"})
+        return result
+
+    def _patch_face(self, face, loops, wires, geometry):
+        """Face whose wires do not wind around a periodic support, or ``None``.
+
+        The UV curves of a wire are continuous along the wire, but each wire
+        starts in the base period of the chart. A boundary that crosses the
+        chart seam therefore runs past the period, and a hole inside it is left
+        one period away, outside that boundary. Such a wire is moved by whole
+        periods: S(u + T, v) = S(u, v), so no 3D curve, trim interval or
+        tolerance changes. The wire whose UV box holds the others is the
+        boundary and is given to the builder first.
+
+        ``None`` when there is one wire, when a wire winds around the support
+        (the seam operations handle those), when no wire holds the rest, or
+        when the placed wires still do not make a valid face; the UV curves
+        are then left where they were.
+        """
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS, TopoDS_Iterator
+        from OCP.gp import gp_Vec2d
+        surface = geometry.surface
+        if len(wires) < 2 or not surface.IsUPeriodic():
+            return None
+        period = surface.UPeriod()
+        boxes, curves = [], []
+        try:
+            for wire in wires:
+                chart = self._wire_chart(wire, surface)
+                if chart is None:
+                    return None
+                boxes.append(chart[:2])
+                curves.append(chart[2])
+        except Exception:  # OCP raises unrelated Standard_* classes.
+            return None
+        slack = self._chart_slack(geometry)
+
+        def turns_into(outer, inner):
+            """Whole periods that bring ``inner`` into the UV box of ``outer``."""
+            (outer_lower, outer_upper), (lower, upper) = boxes[outer], boxes[inner]
+            turns = round((outer_lower[0] + outer_upper[0] - lower[0] - upper[0]) / (2 * period))
+            inside = (lower[0] + turns * period >= outer_lower[0] - slack[0]
+                      and upper[0] + turns * period <= outer_upper[0] + slack[0]
+                      and lower[1] >= outer_lower[1] - slack[1]
+                      and upper[1] <= outer_upper[1] + slack[1])
+            return turns if inside else None
+
+        def area(index):
+            lower, upper = boxes[index]
+            return (upper[0] - lower[0]) * (upper[1] - lower[1])
+
+        for outer in sorted(range(len(wires)), key=area, reverse=True):
+            rest = [index for index in range(len(wires)) if index != outer]
+            turns = [turns_into(outer, index) for index in rest]
+            if any(value is None for value in turns):
+                continue
+            shifts = [(curves[index], value * period) for index, value in zip(rest, turns) if value]
+            for stored, shift in shifts:
+                for pcurve in stored:
+                    pcurve.Translate(gp_Vec2d(shift, 0.))
+            result = None
+            try:
+                builder = BRepBuilderAPI_MakeFace(surface, wires[outer].wrapped, True)
+                # The builder turns the first wire around when it bounds the
+                # outside (a face reversed against its surface); the wires
+                # added after it keep their source direction, so they follow
+                # that turn.
+                placed = TopoDS_Iterator(builder.Face(), False).Value()
+                turned = placed.Orientation() != wires[outer].wrapped.Orientation()
+                for index in rest:
+                    wire = wires[index].wrapped
+                    builder.Add(TopoDS.Wire_s(wire.Reversed()) if turned else wire)
+                builder.Build()
+                if builder.IsDone():
+                    built = self.cq.Face(builder.Face())
+                    if built.isValid():
+                        result = built
+            except Exception:  # OCP raises unrelated Standard_* classes.
+                result = None
+            if result is None:
+                for stored, shift in shifts:
+                    for pcurve in stored:
+                        pcurve.Translate(gp_Vec2d(-shift, 0.))
+                return None
+            self.periodic_patch_faces.append({
+                "face": face.index, "outer_loop": loops[outer].index,
+                "moved": [{"loop": loops[index].index, "periods": value}
+                          for index, value in zip(rest, turns) if value],
+                "method": "whole-period UV translation; unchanged 3D curves and trim intervals"})
+            return result
+        return None
 
     def _elliptical_cone_face(self, face, surface, loops, placement):
         """Two coaxial complete elliptic sections of one positive cone nappe."""
@@ -2259,6 +2563,11 @@ class CadQueryConverter:
             result = self._closed_analytic_face(face, surface, loops, placement)
         if not result.isValid() and self._face_uses_approximation(surface, loops):
             result = self._heal_approximated_face(face, result)
+        if not result.isValid() and isinstance(surface, ConeSurfaceEntity):
+            # Only for a face nothing above could build: two rims with holes.
+            holed = self._cone_band_with_holes(face, surface, loops, placement)
+            if holed is not None:
+                result = holed
         if not result.isValid():
             raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
         return result
