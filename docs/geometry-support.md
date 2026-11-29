@@ -55,6 +55,12 @@ checked at the source model precision. If the kernel reverses every physical
 boundary together, the complete face sense is restored before verification;
 individual reversals or changed curves are rejected.
 
+A circular cylinder can also end in a mitre formed by partial ellipses on
+different planes. Each elliptic arc must lie on the cylinder and meet its
+saved endpoints. The two winding rims must stay apart over their trimmed
+edges. The converted face retains the cylinder, the elliptic arcs, and any
+straight generator segments in the rims.
+
 A second profile accepts two complete coaxial circular rims and ordinary paired
 straight-edge loops on one interior cylinder generator. The source edges become
 segments of the chart seam, with two opposite uses each. Connecting seam segments
@@ -138,6 +144,30 @@ Since 0.4.2:
   surface parameters sampled along the 3D curve and held to the same check.
 - Inner loops of a spline face that is reversed against its support follow the
   direction of the outer loop. This also applies to exact spline faces.
+
+Since 0.4.3, two more faces on a circular cylinder or cone are built. Both run
+only for a face that the constructions above could not build, so a face that
+converted before converts to the same shape.
+
+- **A boundary that crosses the chart seam, with holes.** The UV curves of a
+  loop are continuous along the loop, but every loop starts in the base period
+  of the chart. A boundary that crosses the seam therefore runs past the
+  period, and a hole inside it is left one period away, outside the boundary.
+  Such a loop is moved by whole periods. `S(u + T, v) = S(u, v)`, so no 3D
+  curve, vertex, trim interval or tolerance changes. The loop whose UV box
+  holds the others is taken as the boundary, whichever loop the face lists
+  first, and the other loops keep their direction relative to it. Recorded in
+  `periodic_patch_faces`.
+- **Two complete rims with holes** (a cross hole, a keyway, a window in the
+  wall). The rims are built as the face that has only them, which gives the
+  chart its seam. A circular support can be turned about its axis without
+  moving a point of it, so the chart is turned until the seam passes between
+  the holes; each hole is then placed in the chart by whole periods. The rims
+  come from the chart and not from a source loop, so the direction of a hole is
+  read from the chart. The face is refused, as before, when the holes leave the
+  seam no free generator, when a hole reaches past a rim, or when a loop that
+  is not a rim winds around the axis. Faces with saved UV curves or saved
+  chart bounds are not handled. Recorded in `revolution_hole_faces`.
 
 NURBS and elliptical-cone conversion are experimental. Independent native-file
 coverage is limited; synthetic examples do not establish general producer

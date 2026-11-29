@@ -363,7 +363,7 @@ mod tests {
     fn embedded_version_follows_the_container_save_version() {
         let mut raw = surface();
         raw.values[4] = AcisValue::Integer(22000.into());
-        for version in [22000, 22300, 22600, 22700, 22900, 23100, 23200] {
+        for version in crate::sab::ASM_SAVE_VERSIONS.map(|version| version as u32) {
             assert!(matches!(
                 decode(&raw, version),
                 Ok(Some(Entity::BSplineSurface(_)))
