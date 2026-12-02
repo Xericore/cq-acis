@@ -286,6 +286,9 @@ class CadQueryConverter:
         self.analytic_trim_faces: list[dict] = []
         self.periodic_seam_faces: list[dict] = []
         self.periodic_seam_refusals: list[dict] = []
+        # Sphere faces rebuilt on a qualified chart of the same sphere (_sphere_charts), and refusals.
+        self.sphere_chart_faces: list[dict] = []
+        self.sphere_chart_refusals: list[dict] = []
         self._deferred_periodic_seams: dict[int, dict] = {}
         self.periodic_patch_faces: list[dict] = []
         self.revolution_hole_faces: list[dict] = []
@@ -716,10 +719,15 @@ class CadQueryConverter:
         resolution (``self.tolerance``, resabs) from it. The vertex tolerance becomes that gap, so the arc's own end
         stays inside it; neighbours that share the source vertex then meet within OCCT's tolerance and the loop
         closes. The curve and the parameters are unchanged; a larger gap is left alone (the loop stays open and the
-        conversion fails as before)."""
+        conversion fails as before).
+
+        An ordinary edge ending at a tolerant vertex that saves only its own tolerance (``own_tolerance``) is
+        seated the same way up to that tolerance instead; the record then carries the bound and the seated point.
+        """
         from OCP.BRep import BRep_Builder, BRep_Tool
         from OCP.Precision import Precision
         from OCP.gp import gp_Pnt
+        from ._tolerant_vertices import own_tolerance
 
         confusion = Precision.Confusion_s()
         references = (edge.start_vertex, edge.end_vertex)
@@ -730,15 +738,28 @@ class CadQueryConverter:
                 reference, context=f"edge ${edge.index} arc vertex"))) for reference in references]
             reference, target = min(targets, key=lambda item: (item[1] - actual).magnitude)
             gap = (target - actual).magnitude
-            if not math.isfinite(gap) or gap <= confusion or gap > self.tolerance or reference.index in seated:
+            if not math.isfinite(gap) or gap <= confusion or reference.index in seated:
                 continue
-            limit = min(self.tolerance, max(gap + 64 * math.ulp(max(1., abs(target.x), abs(target.y), abs(target.z))),
-                                            BRep_Tool.Tolerance_s(vertex.wrapped)))
+            bound = None
+            if gap > self.tolerance:
+                bound = own_tolerance(self, reference, placement) if edge.raw.type_name == "edge" else None
+                if bound is None or gap > bound:
+                    continue
+            ceiling = self.tolerance if bound is None else bound
+            limit = min(ceiling, max(gap + 64 * math.ulp(max(1., abs(target.x), abs(target.y), abs(target.z))),
+                                     BRep_Tool.Tolerance_s(vertex.wrapped)))
             BRep_Builder().UpdateVertex(vertex.wrapped, gp_Pnt(target.x, target.y, target.z), limit)
             seated.add(reference.index)
-            self.edge_vertex_seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": gap,
-                                          "tolerance_mm": limit, "method": "seat edge vertex on source vertex "
-                                          "within model resolution; curve and parameters unchanged"})
+            if bound is None:
+                self.edge_vertex_seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": gap,
+                                              "tolerance_mm": limit, "method": "seat edge vertex on source vertex "
+                                              "within model resolution; curve and parameters unchanged"})
+            else:
+                self.edge_vertex_seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": gap,
+                                              "tolerance_mm": limit, "bound_mm": bound,
+                                              "point_mm": [target.x, target.y, target.z],
+                                              "method": "seat edge vertex on its tolerant source vertex within that "
+                                              "vertex's own saved tolerance; curve and parameters unchanged"})
 
     def _edge(self, coedge: CoedgeEntity, placement: _Placement):
         if coedge.raw.type_name == "tcoedge-coedge":
@@ -809,10 +830,20 @@ class CadQueryConverter:
 
         Model resabs applies by default. A local endpoint bound requires an
         independently checked inline representation and its shared TEDGE.
+        An ordinary line or arc may end within the own saved tolerance of a
+        tolerant vertex at that end (``own_tolerance``), never an edge's.
         Face-support UV checks remain separate.
         """
         from .extensions import TolerantCoedge
+        from ._tolerant_vertices import own_tolerance
         tolerance = self.tolerance if endpoint_bound is None else endpoint_bound
+        vertex_bounds = {}
+        if (endpoint_bound is None and edge.raw.type_name == "edge" and coedge.raw.type_name == "coedge"
+                and isinstance(curve, (StraightCurveEntity, EllipseCurveEntity))):
+            for reference in (edge.start_vertex, edge.end_vertex):
+                bound = own_tolerance(self, reference, placement)
+                if bound is not None:
+                    vertex_bounds[reference.index] = bound
         if not isinstance(curve, (StraightCurveEntity, EllipseCurveEntity, BSplineCurveEntity)):
             raise CadQueryConversionError(
                 f"edge ${edge.index}: tolerant boundary needs an explicit line, ellipse or spline",
@@ -836,7 +867,7 @@ class CadQueryConverter:
                     for v in vertices]
         deviations = []
 
-        def check(parameter, point):
+        def check(parameter, point, limit=tolerance):
             try:
                 if curve.parameter_range is not None:
                     domain = curve.parameter_range
@@ -849,15 +880,16 @@ class CadQueryConverter:
             except (ValueError, OverflowError) as error:
                 raise CadQueryConversionError(str(error), code="geometry.tolerant_parameter_mismatch") from error
             deviation = (actual - point).magnitude
-            if not math.isfinite(deviation) or deviation > tolerance:
+            if not math.isfinite(deviation) or deviation > limit:
                 raise CadQueryConversionError(
                     f"edge ${edge.index}: tolerant boundary disagrees with saved vertex "
-                    f"({deviation:.9g} mm; model tolerance {self.tolerance:.9g} mm)",
+                    f"({deviation:.9g} mm; model tolerance {self.tolerance:.9g} mm"
+                    + (f", vertex tolerance {limit:.9g} mm)" if limit != tolerance else ")"),
                     code="geometry.tolerant_endpoint_mismatch")
             deviations.append(deviation)
 
-        for parameter, point in zip(parameters, expected):
-            check(sign * parameter, point)
+        for parameter, point, vertex in zip(parameters, expected, vertices):
+            check(sign * parameter, point, vertex_bounds.get(vertex.index, tolerance))
         view = self._topology_views.get(coedge.index)
         if isinstance(view, TolerantCoedge):
             if view.parameter_interval[0] >= view.parameter_interval[1]:
@@ -875,11 +907,15 @@ class CadQueryConverter:
                 sign *= -1
             for parameter, point in zip(view.parameter_interval, expected):
                 check(sign * parameter, point)
-        self.tolerant_boundaries.append({
+        record = {
             "edge": edge.index, "coedge": coedge.index, "curve": curve.index,
             "max_endpoint_deviation_mm": max(deviations), "tolerance_mm": tolerance,
             "method": "saved 3D curve and oriented endpoints" if endpoint_bound is None else "validated inline support and source TEDGE endpoint bound",
-        })
+        }
+        if vertex_bounds:
+            record.update(vertex_bounds_mm=vertex_bounds, method="saved 3D curve and oriented endpoints; an end at a "
+                          "tolerant vertex within that vertex's own saved tolerance")
+        self.tolerant_boundaries.append(record)
 
     def _bspline_edge(self, edge, coedge, curve, placement):
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
@@ -2663,6 +2699,10 @@ class CadQueryConverter:
             holed = self._cone_band_with_holes(face, surface, loops, placement)
             if holed is not None:
                 result = holed
+        if not result.isValid() and isinstance(surface, SphereSurfaceEntity) and loops:
+            # Fallback only: a sphere face the default chart leaves invalid (_sphere_charts).
+            from ._sphere_charts import sphere_face_on_qualified_chart
+            result = sphere_face_on_qualified_chart(self, face, surface, loops, placement, result)
         if not result.isValid():
             raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
         return result
