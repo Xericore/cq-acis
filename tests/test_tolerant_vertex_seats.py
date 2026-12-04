@@ -12,6 +12,7 @@ import unittest
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement
+from ocp_helpers import edge_length
 from test_m4_topology import model, raw
 
 N = a.NULL_REF
@@ -104,7 +105,7 @@ def corner(shape, point):
 
 class OwnToleranceSeatTests(unittest.TestCase):
     def edge(self, source):
-        converter = a.CadQueryConverter(source)
+        converter = a.CadQueryConverter(source, backend='occt')
         return converter, converter._edge(source.entities[0], PLACEMENT)
 
     def test_a_line_end_within_its_vertex_own_tolerance_is_seated_on_the_saved_point(self):
@@ -129,7 +130,7 @@ class OwnToleranceSeatTests(unittest.TestCase):
                 self.assertEqual(boundary["vertex_bounds_mm"], {4: OWN})
                 self.assertAlmostEqual(boundary["max_endpoint_deviation_mm"], GAP, delta=1e-15)
                 # The saved line itself is unchanged: it still runs from the origin along +x for 10 mm.
-                self.assertAlmostEqual(shape.Length(), 10.0, places=12)
+                self.assertAlmostEqual(edge_length(shape), 10.0, places=12)
 
     def test_lines_meeting_at_the_vertex_from_both_sides_close_their_loop(self):
         source = tolerant_triangle()

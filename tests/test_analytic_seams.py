@@ -5,6 +5,7 @@ import unittest
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement
+from ocp_helpers import make_box
 from test_m4_geometry import raw, cone
 
 N, R = a.NULL_REF, a.EntityRef
@@ -230,11 +231,11 @@ class CylinderSeamTests(unittest.TestCase):
 
 class ShellClosureTests(unittest.TestCase):
     def converter(self):
-        return a.CadQueryConverter(a.AcisModel(a.AcisMetadata(), ()))
+        return a.CadQueryConverter(a.AcisModel(a.AcisMetadata(), ()), backend='occt')
 
     def test_closed_incidence_restores_flag_without_changing_geometry(self):
         c = self.converter()
-        box = c.cq.Solid.makeBox(2, 3, 4)
+        box = c.cq.Shape.cast(make_box(2, 3, 4))
         shell = box.Shells()[0]
         shell.wrapped.Closed(False)
         c._check_shell_closure(shell, 7, 0)
@@ -247,7 +248,7 @@ class ShellClosureTests(unittest.TestCase):
 
     def test_open_shell_cannot_be_accepted_even_with_a_true_flag(self):
         c = self.converter()
-        box = c.cq.Solid.makeBox(2, 3, 4)
+        box = c.cq.Shape.cast(make_box(2, 3, 4))
         shell = c.cq.Shell.makeShell(box.Faces()[:-1])
         for flag in (False, True):
             shell.wrapped.Closed(flag)
@@ -260,7 +261,7 @@ class ShellClosureTests(unittest.TestCase):
         from OCP.BRep import BRep_Builder
         from OCP.TopoDS import TopoDS_Shell
         c = self.converter()
-        box = c.cq.Solid.makeBox(2, 3, 4)
+        box = c.cq.Shape.cast(make_box(2, 3, 4))
         shell = TopoDS_Shell()
         builder = BRep_Builder()
         builder.MakeShell(shell)

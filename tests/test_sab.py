@@ -1,6 +1,6 @@
 from pathlib import Path
 import unittest
-from cq_acis import CoedgeEntity, RawEntity, VertexEntity, parse_sab_model, to_cadquery
+from cq_acis import CoedgeEntity, RawEntity, VertexEntity, convert_model, parse_sab_model
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,7 +51,7 @@ class TestSab(unittest.TestCase):
                 self.assertIsNone(raw.record)
                 self.assertEqual(raw.source.source_id, path.name)
                 self.assertEqual(raw.raw_data, data[raw.source.start_offset:raw.source.end_offset])
-            shape = to_cadquery(model).val()
+            shape = convert_model(model, backend='occt')[0]
             self.assertTrue(shape.isValid())
             self.assertEqual((len(shape.Faces()), len(shape.Edges()), len(shape.Vertices())), (6, 12, 8))
             self.assertAlmostEqual(shape.Volume(), 777**3, places=4)

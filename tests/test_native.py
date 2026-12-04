@@ -121,10 +121,10 @@ class TestNativeModel(unittest.TestCase):
         self.assertEqual(len(kinds), 15)  # 14 decoded types and RawEntity.
 
 
-@unittest.skipUnless(importlib.util.find_spec("cadquery"), "CadQuery is not installed")
-class TestNativeCadQuery(unittest.TestCase):
+@unittest.skipUnless(importlib.util.find_spec("OCP"), "OCP is not installed")
+class TestNativeConversion(unittest.TestCase):
     def test_rust_owned_model_converts_without_sat_and_preserves_units(self):
-        shape, = convert_model(tetrahedron_model(25.4).to_native())
+        shape, = convert_model(tetrahedron_model(25.4).to_native(), backend='occt')
         self.assertTrue(shape.isValid())
         self.assertAlmostEqual(shape.Volume(), 25.4**3 / 6, places=7)
         self.assertEqual((len(shape.Faces()), len(shape.Edges())), (4, 6))

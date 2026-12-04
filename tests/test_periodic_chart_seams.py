@@ -13,6 +13,7 @@ from unittest import mock
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement, _STORED_FIT_MARGIN
+from ocp_helpers import face_normal_at
 from test_m4_geometry import raw, cone
 
 N, R = a.NULL_REF, a.EntityRef
@@ -159,7 +160,7 @@ def reversed_loops(m):
 
 class SeamChecks(unittest.TestCase):
     def convert(self, model):
-        c = a.CadQueryConverter(model)
+        c = a.CadQueryConverter(model, backend='occt')
         return c, c._face(model.entities[0], _Placement(None, 1.))
 
     def assert_qualified_seam(self, c, model, face, area, holes, radial_sign=1., normal_at=None, edge_limit=None):
@@ -196,8 +197,7 @@ class SeamChecks(unittest.TestCase):
                             for e in face.Edges()))
         if normal_at is not None:
             location, radial = normal_at
-            from cadquery import Vector
-            normal = face.normalAt(Vector(*location))
+            normal, _ = face_normal_at(face, location=location)
             self.assertGreater(radial_sign * (normal.x * radial[0] + normal.y * radial[1] + normal.z * radial[2]), .5)
 
     @staticmethod

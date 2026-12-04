@@ -4,10 +4,7 @@ from dataclasses import replace
 import importlib.util
 import json
 import math
-import os
 from pathlib import Path
-import subprocess
-import sys
 import unittest
 
 from cq_acis import (
@@ -19,51 +16,28 @@ from cq_acis import (
     FaceEntity,
     convert_model,
     convert_sat_model,
-    import_sat_file,
     parse_sat_model,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "corpus" / "data"
-CADQUERY_AVAILABLE = importlib.util.find_spec("cadquery") is not None
+OCP_AVAILABLE = importlib.util.find_spec("OCP") is not None
 
-if CADQUERY_AVAILABLE:
-    import cadquery as cq
-
-
-class TestOptionalCadQueryDependency(unittest.TestCase):
-    def test_core_import_is_lazy_and_missing_dependency_is_actionable(self) -> None:
-        environment = dict(os.environ)
-        environment["PYTHONPATH"] = str(ROOT / "src")
-        code = (
-            "import sys, cq_acis; "
-            "assert 'cadquery' not in sys.modules; "
-            "\ntry: cq_acis.import_sat_data('105 0 0 0\\n')"
-            "\nexcept cq_acis.CadQueryDependencyError as error: print(error)"
-            "\nelse: raise AssertionError('expected CadQueryDependencyError')"
-        )
-        result = subprocess.run(
-            [sys.executable, "-S", "-c", code],
-            cwd=ROOT,
-            env=environment,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("install cq-acis[cadquery]", result.stdout)
+if OCP_AVAILABLE:
+    from cq_acis import _occt_shapes as occt
 
 
-@unittest.skipUnless(CADQUERY_AVAILABLE, "CadQuery is not installed")
+@unittest.skipUnless(OCP_AVAILABLE, "OCP is not installed")
 class TestCadQueryConversion(unittest.TestCase):
     def test_cube_v400_and_v700_become_exact_valid_solids(self) -> None:
         for filename in ("cube_sat_400.sat", "cube_sat_700.sat"):
             with self.subTest(filename=filename):
-                workplane = import_sat_file(DATA / "ezdxf" / filename)
-                self.assertEqual(workplane.size(), 1)
-                solid = workplane.val()
-                self.assertIsInstance(solid, cq.Solid)
+                model = parse_sat_model((DATA / "ezdxf" / filename).read_bytes())
+                shapes = convert_model(model, backend="occt")
+                self.assertEqual(len(shapes), 1)
+                solid = shapes[0]
+                self.assertIsInstance(solid, occt.Solid)
                 self.assertTrue(solid.isValid())
                 self.assertAlmostEqual(solid.Volume(), 777.0**3, places=6)
                 self.assertEqual(len(solid.Faces()), 6)
@@ -83,8 +57,9 @@ class TestCadQueryConversion(unittest.TestCase):
                 )
 
     def test_prism_preserves_fixture_topology_and_volume(self) -> None:
-        solid = import_sat_file(DATA / "ezdxf" / "prism_sat_700.sat").val()
-        self.assertIsInstance(solid, cq.Solid)
+        model = parse_sat_model((DATA / "ezdxf" / "prism_sat_700.sat").read_bytes())
+        (solid,) = convert_model(model, backend="occt")
+        self.assertIsInstance(solid, occt.Solid)
         self.assertTrue(solid.isValid())
         self.assertAlmostEqual(solid.Volume(), 20.493389172734968, places=10)
         self.assertEqual(len(solid.Faces()), 10)
@@ -96,9 +71,9 @@ class TestCadQueryConversion(unittest.TestCase):
         path = DATA / "nist" / "boeing_part" / "boeing_part.features.sat"
         model = parse_sat_model(path.read_bytes())
         body = model.resolve(6)
-        solid = CadQueryConverter(model).convert_body(body)
+        solid = CadQueryConverter(model, backend="occt").convert_body(body)
 
-        self.assertIsInstance(solid, cq.Solid)
+        self.assertIsInstance(solid, occt.Solid)
         self.assertTrue(solid.isValid())
         self.assertAlmostEqual(solid.Volume(), math.pi * 0.375**2 * 0.25)
         self.assertEqual(len(solid.Faces()), 3)
@@ -109,9 +84,9 @@ class TestCadQueryConversion(unittest.TestCase):
         path = DATA / "nist" / "boeing_part" / "boeing_part.features.sat"
         model = parse_sat_model(path.read_bytes())
         body = model.resolve(16)
-        shape = CadQueryConverter(model).convert_body(body)
+        shape = CadQueryConverter(model, backend="occt").convert_body(body)
 
-        self.assertIsInstance(shape, cq.Compound)
+        self.assertIsInstance(shape, occt.Compound)
         self.assertTrue(shape.isValid())
         self.assertEqual(len(shape.Solids()), 2)
         self.assertEqual(len(shape.Faces()), 10)
@@ -129,13 +104,13 @@ class TestCadQueryConversion(unittest.TestCase):
             counts = record["contents"]["entity_type_counts"]
             with self.subTest(record=record["id"]):
                 model = parse_sat_model((ROOT / record["path"]).read_bytes())
-                shapes = convert_sat_model(model)
+                shapes = convert_sat_model(model, backend="occt")
                 self.assertEqual(len(shapes), counts["body"])
                 self.assertTrue(all(shape.isValid() for shape in shapes))
                 self.assertTrue(all(shape.Volume() > 0.0 for shape in shapes))
                 shared_model = model.as_acis_model()
                 for adapted_model in (shared_model, shared_model.to_native()):
-                    shared_shapes = convert_model(adapted_model)
+                    shared_shapes = convert_model(adapted_model, backend="occt")
                     self.assertEqual(len(shared_shapes), len(shapes))
                     for legacy, shared in zip(shapes, shared_shapes):
                         self.assertTrue(shared.isValid())
@@ -151,7 +126,7 @@ class TestCadQueryConversion(unittest.TestCase):
     def test_true_ellipse_edge_and_cone_surface_use_analytic_ocp_geometry(self) -> None:
         path = DATA / "nist" / "boeing_part" / "boeing_part.features.sat"
         model = parse_sat_model(path.read_bytes())
-        converter = CadQueryConverter(model)
+        converter = CadQueryConverter(model, backend="occt")
         placement = converter._body_placement(model.bodies()[0])
 
         ellipse = next(

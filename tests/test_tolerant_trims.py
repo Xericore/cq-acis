@@ -5,6 +5,7 @@ import unittest
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement
+from ocp_helpers import edge_length, face_normal_at
 from test_m4_topology import model, raw
 
 N = a.NULL_REF
@@ -97,7 +98,7 @@ def polygon_face(uv=((.2, .2), (.8, .2), (.8, .8), (.2, .8)), bounds=(.1, .9, .1
 
 class TolerantBoundaryTests(unittest.TestCase):
     def convert(self, source):
-        converter = a.CadQueryConverter(source)
+        converter = a.CadQueryConverter(source, backend='occt')
         coedge, = converter._coedges(source.entities[7])
         return converter, converter._edge(coedge, _Placement(None, 1.))
 
@@ -119,7 +120,7 @@ class TolerantBoundaryTests(unittest.TestCase):
                             p = adaptor.Value(t)
                             self.assertAlmostEqual(math.hypot(p.X(), p.Y()), 1. if spline else 2., places=12)
                         if not spline:
-                            self.assertAlmostEqual(shape.Length(), math.pi, places=12)
+                            self.assertAlmostEqual(edge_length(shape), math.pi, places=12)
                         self.assertEqual(len(converter.tolerant_boundaries), 1)
                         self.assertLessEqual(converter.tolerant_boundaries[0]["max_endpoint_deviation_mm"], 1e-6)
                         self.assertIsInstance(source.entities[1], a.RawEntity)
@@ -146,7 +147,7 @@ class TolerantBoundaryTests(unittest.TestCase):
             entries[5] = replace(entries[5], location=curve.origin+curve.direction*(sign*params[1]))
             source = replace(source, entities=tuple(entries))
             _, shape = self.convert(source)
-            self.assertAlmostEqual(shape.Length(), math.pi, places=12)
+            self.assertAlmostEqual(edge_length(shape), math.pi, places=12)
             adaptor = BRepAdaptor_Curve(shape.wrapped)
             point = adaptor.Value((adaptor.FirstParameter()+adaptor.LastParameter())/2)
             self.assertAlmostEqual(point.X(), 4+math.pi/2, places=12)
@@ -190,11 +191,11 @@ class BoundedSurfaceTests(unittest.TestCase):
             for reverse in (False, True):
                 source = polygon_face(uv)
                 face = replace(source.entities[0], reversed=reverse)
-                converter = a.CadQueryConverter(source)
+                converter = a.CadQueryConverter(source, backend='occt')
                 shape = converter._face(face, _Placement(None, 1.))
                 self.assertTrue(shape.isValid())
                 self.assertAlmostEqual(shape.Area(), area, places=9)
-                self.assertAlmostEqual(shape.normalAt().z, -1. if reverse else 1., places=9)
+                self.assertAlmostEqual(face_normal_at(shape)[0].z, -1. if reverse else 1., places=9)
                 self.assertEqual(len(shape.Edges()), len(uv))
                 self.assertEqual(converter.bounded_surface_faces[0]["uv_bounds"], (.1, .9, .1, .9))
                 self.assertLessEqual(converter.pcurve_max_deviation, converter.tolerance)

@@ -7,6 +7,7 @@ import unittest
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement
+from ocp_helpers import step_round_trip
 from test_m4_geometry import raw, cone
 from test_m4_followup import bounded_face, ellipse
 
@@ -52,7 +53,7 @@ def slit_band(intervals=((2.,3.),(5.,6.),(7.,8.)), phases=None):
 
 class CylinderSectionTests(unittest.TestCase):
     def convert(self, model, placement=_Placement(None,1)):
-        c = a.CadQueryConverter(model)
+        c = a.CadQueryConverter(model, backend='occt')
         return c, c._face(model.entities[0],placement)
 
     def test_oblique_sections_preserve_exact_cylinder_area_and_trim(self):
@@ -106,7 +107,6 @@ class CylinderSectionTests(unittest.TestCase):
                 self.convert(replace(source,entities=tuple(entries)))
 
     def test_slits_survive_step_as_seam_segments_with_all_source_vertices(self):
-        import cadquery as cq
         from OCP.BRep import BRep_Tool
         for intervals in (((2.,3.),(5.,6.),(7.,8.)),((8.,7.),(3.,2.),(6.,5.))):
             model = slit_band(intervals)
@@ -119,8 +119,7 @@ class CylinderSectionTests(unittest.TestCase):
             self.assertEqual(model,model.to_native().to_model())
             with tempfile.TemporaryDirectory() as temp:
                 path = str(Path(temp)/'slits.step')
-                cq.exporters.export(face,path)
-                after = cq.importers.importStep(path).val().Faces()[0]
+                after = c.cq.Shape.cast(step_round_trip(face,path)[0]).Faces()[0]
             self.assertTrue(after.isValid())
             self.assertEqual(len(after.Edges()),len(face.Edges()))
             self.assertEqual(sum(BRep_Tool.IsClosed_s(e.wrapped,after.wrapped) for e in after.Edges()),7)

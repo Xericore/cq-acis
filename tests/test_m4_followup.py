@@ -44,7 +44,7 @@ def ellipse(center, normal, radius, ratio=1., major=None):
 
 class FollowupGeometryTests(unittest.TestCase):
     def convert_face(self, model, placement=_Placement(None,1)):
-        converter = CadQueryConverter(model)
+        converter = CadQueryConverter(model, backend='occt')
         return converter, converter._face(model.entities[0],placement)
 
     def test_explicit_cone_apex_retains_a_degenerate_edge(self):
@@ -68,11 +68,11 @@ class FollowupGeometryTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'geometry.degeneracy_unproven')
 
     def test_elliptical_cone_frustum_has_closed_form_volume(self):
-        import cadquery as cq
         s=cone(ratio=.5)
         rims=[ellipse(Vec3(0,0,z),Vec3(0,0,1),r,.5) for z,r in [(0,4),(4,7)]]
         m=bounded_face(s,rims)
         converter,side=self.convert_face(m)
+        cq=converter.cq
         caps=[cq.Face.makeFromWires(converter._wire(m.entities[2+6*i],_Placement(None,1))) for i in range(2)]
         solid=cq.Solid.makeSolid(cq.Shell.makeShell([side,*caps]))
         self.assertTrue(solid.isValid())
