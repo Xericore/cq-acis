@@ -103,11 +103,11 @@ fn asm_save_versions_are_the_observed_ones_and_nothing_between() {
     }
     assert_eq!(
         ASM_SAVE_VERSIONS,
-        [22000, 22200, 22300, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200]
+        [22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200]
     );
     // The series runs in steps of 100, but a number is admitted only after a
     // file with it has been read; the gaps stay closed.
-    for version in [21900_i32, 22100, 22400, 23300, 22801, 23001] {
+    for version in [21900_i32, 22100, 23300, 22801, 23001] {
         let mut refused = data.clone();
         refused[15..19].copy_from_slice(&version.to_le_bytes());
         let message = parse(&refused).unwrap_err().message;

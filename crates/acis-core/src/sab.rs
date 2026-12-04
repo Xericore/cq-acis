@@ -229,9 +229,9 @@ impl<'a> Cursor<'a> {
 }
 
 /// ASM save versions admitted by [`parse_sab`]: the ones seen in files. The
-/// numbers in between (22100, 22400) have not been seen and are refused.
-pub const ASM_SAVE_VERSIONS: [i64; 11] = [
-    22000, 22200, 22300, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200,
+/// number in between (22100) has not been seen and is refused.
+pub const ASM_SAVE_VERSIONS: [i64; 12] = [
+    22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200,
 ];
 
 /// Read only explicitly admitted save formats; individual entity schemas must

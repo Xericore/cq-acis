@@ -9,16 +9,16 @@ shape conversion; see [usage](usage.md).
 | Container | Accepted save versions | Coverage limitation |
 | --- | --- | --- |
 | ACIS BinaryFile, 4-byte words | 20800, 21800 | Includes 20800 payloads from AutoCAD 2004-format DWG solids |
-| ASM BinaryFile4 | 22000, 22200, 22300, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200 | Version acceptance does not imply support for all geometry layouts |
+| ASM BinaryFile4 | 22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200 | Version acceptance does not imply support for all geometry layouts |
 | ASM BinaryFile8 | Same ASM versions as above | Synthetic framing coverage only; no native eight-byte fixture validated |
 
 These are exact save-format numbers, not Inventor product release ranges.
 Every input must also satisfy the supported record grammar and reference
 requirements. Other signatures or save versions raise `ValueError`.
 The ASM numbers run in steps of 100, but a number is accepted only after a file
-with it has been read: 22100 and 22400 are refused. The list is
+with it has been read: 22100 is refused. The list is
 `acis_core::sab::ASM_SAVE_VERSIONS`; 22200, 22500, 22800 and 23000 were added
-in 0.4.3.
+in 0.4.3, and 22400 (written by Autodesk Fusion) after it.
 
 Typed records include body, lump, shell, face, loop, coedge, edge, vertex,
 point, straight, ellipse, plane, cone/cylinder, sphere, torus, and transform.
