@@ -77,10 +77,14 @@ impl Reader<'_> {
             Err("unqualified ASM spline scalar".into())
         }
     }
+    /// One bound of a range in either form: the binary tags, or the text
+    /// words `I` (absent) and `F` (present, with its value).
     pub(crate) fn bound(&mut self) -> Result<Option<f64>, String> {
         match self.take()? {
             AcisValue::Bytes(v) if v == &[0x0b] => Ok(None),
             AcisValue::Bytes(v) if v == &[0x0a] => Ok(Some(self.number()?)),
+            AcisValue::String(v) if v == "I" => Ok(None),
+            AcisValue::String(v) if v == "F" => Ok(Some(self.number()?)),
             _ => Err("invalid ASM spline bound".into()),
         }
     }

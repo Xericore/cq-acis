@@ -87,55 +87,186 @@ fn every_truncation_without_history_is_rejected() {
     trailing.push(0);
     assert!(parse(&trailing).is_err());
     let mut unknown = data;
-    unknown[15..19].copy_from_slice(&23201i32.to_le_bytes());
+    unknown[15..19].copy_from_slice(&30000i32.to_le_bytes());
     assert!(parse(&unknown).unwrap_err().message.contains("unsupported"));
 }
 #[test]
-fn asm_save_versions_are_the_observed_ones_and_nothing_between() {
+fn asm_save_versions_form_a_band_and_unseen_ones_are_marked() {
     let data = fixture(4, 0, None);
+    let unverified = |document: &SabDocument| {
+        document
+            .model
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "version.unverified")
+            .count()
+    };
     for version in ASM_SAVE_VERSIONS {
         let mut admitted = data.clone();
         admitted[15..19].copy_from_slice(&(version as i32).to_le_bytes());
-        assert_eq!(
-            parse(&admitted).unwrap().header.save_version as i64,
-            version
-        );
+        let document = parse(&admitted).unwrap();
+        assert_eq!(document.header.save_version as i64, version);
+        assert_eq!(unverified(&document), 0, "{version}");
     }
     assert_eq!(
         ASM_SAVE_VERSIONS,
         [22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200]
     );
-    // The series runs in steps of 100, but a number is admitted only after a
-    // file with it has been read; the gaps stay closed.
-    for version in [21900_i32, 22100, 23300, 22801, 23001] {
+    // A number of the band that was not read from a file is read with the
+    // layouts of its neighbours, and the model says so.
+    for version in [22100_i32, 22801, 23001, 23300, 29999] {
+        let mut marked = data.clone();
+        marked[15..19].copy_from_slice(&version.to_le_bytes());
+        let document = parse(&marked).unwrap();
+        assert_eq!(unverified(&document), 1, "{version}");
+        assert!(document.model.diagnostics()[0]
+            .message
+            .contains(&version.to_string()));
+    }
+    // The other container's numbers and numbers outside the band are refused.
+    for version in [-1_i32, 700, 20800, 21900, 30000] {
         let mut refused = data.clone();
         refused[15..19].copy_from_slice(&version.to_le_bytes());
         let message = parse(&refused).unwrap_err().message;
         assert!(
-            message.contains("unsupported SAB save version"),
+            message.contains(&format!("unsupported SAB save version {version}")),
             "{message}"
         );
     }
 }
 #[test]
-fn acis_binaryfile_save_versions_are_the_observed_ones() {
-    assert_eq!(SAB_SAVE_VERSIONS, [20800, 21200, 21500, 21800]);
+fn acis_binaryfile_save_versions_form_two_bands() {
+    assert_eq!(SAB_SAVE_VERSIONS, [400, 700, 20800, 21200, 21500, 21800]);
     let mut data = fixture(4, 0, None);
     data[..15].copy_from_slice(b"ACIS BinaryFile");
-    for version in SAB_SAVE_VERSIONS {
-        data[15..19].copy_from_slice(&(version as i32).to_le_bytes());
-        assert_eq!(parse(&data).unwrap().header.save_version as i64, version);
+    let unverified = |data: &[u8]| {
+        parse(data)
+            .unwrap()
+            .model
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "version.unverified")
+            .count()
+    };
+    for version in [20800_i32, 21200, 21500, 21800] {
+        data[15..19].copy_from_slice(&version.to_le_bytes());
+        assert_eq!(parse(&data).unwrap().header.save_version, version as u32);
+        assert_eq!(unverified(&data), 0, "{version}");
     }
-    // ASM numbers belong to the other container, and the numbers between the
-    // observed ones stay closed.
-    for version in [400_i32, 700, 20900, 21300, 21700, 21900, 22300] {
+    for version in [20900_i32, 21300, 21700, 21900] {
+        data[15..19].copy_from_slice(&version.to_le_bytes());
+        assert_eq!(unverified(&data), 1, "{version}");
+    }
+    // ASM numbers belong to the other container; the binary form of ACIS
+    // 1100 and later, and formats before 400, are not read.
+    for version in [105_i32, 1100, 3100, 20700, 22000, 22300] {
         data[15..19].copy_from_slice(&version.to_le_bytes());
         let message = parse(&data).unwrap_err().message;
         assert!(
-            message.contains("unsupported SAB save version"),
+            message.contains(&format!("unsupported SAB save version {version}")),
             "{message}"
         );
     }
+}
+#[test]
+fn formats_before_the_shapemanager_branch_have_no_header_record() {
+    // ACIS 4.0 and 7.0: no asmheader record; an entity id and a pattern from
+    // 7.0 on. The stream may hold nothing but its end marker.
+    let stream = |version: i32, records: &[(&str, Vec<u8>)]| {
+        let mut out = b"ACIS BinaryFile".to_vec();
+        for n in [version as i64, 0, 0, 0] {
+            word(&mut out, n, 4);
+        }
+        for text in ["test", "ACIS", "date"] {
+            out.extend_from_slice(&[7, text.len() as u8]);
+            out.extend_from_slice(text.as_bytes());
+        }
+        for n in [25.4_f64, 1e-6, 1e-10] {
+            out.push(6);
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        for (kind, fields) in records {
+            name(&mut out, kind);
+            out.extend(fields);
+            out.push(17);
+        }
+        for part in ["End", "of", "ACIS"] {
+            out.extend_from_slice(&[14, part.len() as u8]);
+            out.extend_from_slice(part.as_bytes());
+        }
+        name(&mut out, "data");
+        out
+    };
+    let reference = |out: &mut Vec<u8>, index: i64| {
+        out.push(12);
+        word(out, index, 4);
+    };
+    for version in [400, 700] {
+        let empty = parse(&stream(version, &[])).unwrap();
+        assert!(empty.model.is_empty());
+        assert_eq!(empty.model.metadata().units_mm, Some(25.4));
+        assert!(empty.model.diagnostics().is_empty());
+    }
+    // A unit of -1 is no unit: the header keeps the number, the model has
+    // none and says so.
+    let mut unset = stream(400, &[]);
+    let at = unset
+        .windows(8)
+        .position(|w| w == 25.4_f64.to_le_bytes())
+        .unwrap();
+    unset[at..at + 8].copy_from_slice(&(-1.0_f64).to_le_bytes());
+    let document = parse(&unset).unwrap();
+    assert_eq!(document.header.scale, -1.0);
+    assert_eq!(document.model.metadata().units_mm, None);
+    assert_eq!(document.model.diagnostics()[0].code, "units.unset");
+    // 400: attribute, lump, wire, transform.
+    let mut body = Vec::new();
+    for index in [-1, 1, -1, -1] {
+        reference(&mut body, index);
+    }
+    let mut lump = Vec::new();
+    for index in [-1, -1, -1, 0] {
+        reference(&mut lump, index);
+    }
+    let old = parse(&stream(
+        400,
+        &[("body", body.clone()), ("lump", lump.clone())],
+    ))
+    .unwrap();
+    let Entity::Body(entity) = &old.model.entities()[0] else {
+        panic!()
+    };
+    assert_eq!((entity.lump, entity.pattern), (EntityRef(1), NULL_REF));
+    assert!(entity.raw.entity_id.is_none());
+    assert!(matches!(old.model.entities()[1], Entity::Lump(_)));
+    // 700: attribute, id, pattern, lump, wire, transform.
+    let with_id = |fields: &[u8]| {
+        let mut out = fields[..5].to_vec();
+        out.push(4);
+        word(&mut out, 7, 4);
+        reference(&mut out, -1);
+        out.extend_from_slice(&fields[5..]);
+        out
+    };
+    let seven = parse(&stream(
+        700,
+        &[("body", with_id(&body)), ("lump", with_id(&lump))],
+    ))
+    .unwrap();
+    let Entity::Body(entity) = &seven.model.entities()[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (entity.lump, entity.raw.entity_id.clone()),
+        (EntityRef(1), Some(7.into()))
+    );
+    // The 400 records are not the 700 layout: the id is missing.
+    assert!(parse(&stream(700, &[("body", body)])).is_err());
+    // A ShapeManager stream still needs its header record.
+    assert!(parse(&stream(20800, &[]))
+        .unwrap_err()
+        .message
+        .contains("asmheader"));
 }
 #[test]
 fn vertex_and_coedge_fields_follow_the_save_version() {
@@ -282,7 +413,7 @@ fn string_values_outside_utf8_keep_their_bytes() {
         .all(|d| d.code != "sab.string_not_utf8"));
 }
 #[test]
-fn identifiers_and_header_strings_must_still_be_utf8() {
+fn identifiers_must_be_utf8_and_header_strings_keep_their_bytes() {
     let data = fixture(4, 0, Some(("future", vec![])));
     let at = |needle: &[u8]| {
         data.windows(needle.len())
@@ -296,10 +427,17 @@ fn identifiers_and_header_strings_must_still_be_utf8() {
         .unwrap_err()
         .message
         .contains("invalid UTF-8"));
-    // Header string (the product name).
+    // Header string (the product name): a writer stores it in its own code
+    // page. The bytes are kept one to one and the model says so.
     let mut header = data.clone();
     header[at(b"test")] = 0xff;
-    assert!(parse(&header).is_err());
+    let document = parse(&header).unwrap();
+    assert_eq!(document.header.product_id, "\u{ff}est");
+    assert!(document
+        .model
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == "sab.string_not_utf8"));
     // The size limit applies to a value whatever its bytes are.
     let limits = SabLimits {
         max_string_bytes: 2,

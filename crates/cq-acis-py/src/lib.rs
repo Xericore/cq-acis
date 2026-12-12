@@ -79,6 +79,188 @@ fn decode_sat_exactsur<'py>(
     }
 }
 
+/// A refusal of the text reader as `ValueError(stage, message)`; the Python
+/// package raises its own exception class for each stage.
+#[cfg(feature = "python-module")]
+fn sat_error(error: acis_core::sat::SatError) -> PyErr {
+    let stage = match error.kind {
+        acis_core::sat::SatErrorKind::Framing => "framing",
+        acis_core::sat::SatErrorKind::Graph => "graph",
+        acis_core::sat::SatErrorKind::Decode => "decode",
+    };
+    PyValueError::new_err((stage, error.message))
+}
+
+/// The fields of `cq_acis.sat.SatHeader`, in its order.
+#[cfg(feature = "python-module")]
+fn sat_header_to_py<'py>(
+    py: Python<'py>,
+    header: &acis_core::sat::SatHeader,
+) -> PyResult<Bound<'py, PyTuple>> {
+    PyTuple::new(
+        py,
+        [
+            header.save_version.into_bound_py_any(py)?,
+            header.record_count.into_bound_py_any(py)?,
+            header.entity_count.into_bound_py_any(py)?,
+            header.flags.into_bound_py_any(py)?,
+            header.product_id.clone().into_bound_py_any(py)?,
+            header.modeler_version.clone().into_bound_py_any(py)?,
+            header.creation_date.clone().into_bound_py_any(py)?,
+            header.units_mm().into_bound_py_any(py)?,
+            header.resabs.into_bound_py_any(py)?,
+            header.resnor.into_bound_py_any(py)?,
+            header.line_count.into_bound_py_any(py)?,
+            header.data_offset.into_bound_py_any(py)?,
+            header.scale.into_bound_py_any(py)?,
+            header.extension.clone().into_bound_py_any(py)?,
+        ],
+    )
+}
+
+#[cfg(feature = "python-module")]
+fn diagnostics_to_py<'py>(
+    py: Python<'py>,
+    diagnostics: &[acis_core::AcisDiagnostic],
+) -> PyResult<Bound<'py, PyTuple>> {
+    PyTuple::new(
+        py,
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic_to_python(py, diagnostic))
+            .collect::<PyResult<Vec<_>>>()?,
+    )
+}
+
+#[cfg(feature = "python-module")]
+fn sat_input(data: &Bound<'_, PyBytes>) -> PyResult<Vec<u8>> {
+    if data.as_bytes().len() > acis_core::sat::SatLimits::default().max_bytes {
+        return Err(PyValueError::new_err((
+            "framing",
+            "input exceeds byte limit",
+        )));
+    }
+    Ok(data.as_bytes().to_vec())
+}
+
+/// The header of a text stream, as the fields of `cq_acis.sat.SatHeader`.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn sat_header<'py>(data: &Bound<'py, PyBytes>) -> PyResult<Bound<'py, PyTuple>> {
+    let header = acis_core::sat::parse_sat_header(data.as_bytes()).map_err(sat_error)?;
+    sat_header_to_py(data.py(), &header)
+}
+
+/// Frame a text stream: `(header, records, has_end_marker, diagnostics)`.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn sat_frame<'py>(data: &Bound<'py, PyBytes>, source_id: &str) -> PyResult<Bound<'py, PyTuple>> {
+    let py = data.py();
+    let bytes = sat_input(data)?;
+    let framing = py
+        .detach(|| {
+            acis_core::sat::frame_sat(&bytes, source_id, &acis_core::sat::SatLimits::default())
+        })
+        .map_err(sat_error)?;
+    drop(bytes);
+    let records = PyTuple::new(
+        py,
+        framing
+            .records
+            .iter()
+            .map(|record| acis_py_bridge::sat_record_to_python(py, record))
+            .collect::<PyResult<Vec<_>>>()?,
+    )?;
+    PyTuple::new(
+        py,
+        [
+            sat_header_to_py(py, &framing.header)?.into_any(),
+            records.into_any(),
+            framing.has_end_marker.into_bound_py_any(py)?,
+            diagnostics_to_py(py, &framing.diagnostics)?.into_any(),
+        ],
+    )
+}
+
+/// The values of one record text, sequence number and type name included.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn sat_tokens<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyTuple>> {
+    let values = acis_core::sat::tokenize_record(text).map_err(sat_error)?;
+    acis_py_bridge::values_to_python(py, &values)
+}
+
+/// The head of one framed record: `(attributes, entity_id, values)`.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn sat_record_fields<'py>(
+    record: &Bound<'py, PyAny>,
+    index: usize,
+    save_version: i64,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let py = record.py();
+    let record = acis_py_bridge::sat_record_from_python(record)?;
+    let raw = acis_core::sat::raw_entity(&record, index, save_version).map_err(sat_error)?;
+    PyTuple::new(
+        py,
+        [
+            acis_py_bridge::reference_to_python(py, raw.attributes)?,
+            raw.entity_id.clone().into_bound_py_any(py)?,
+            acis_py_bridge::values_to_python(py, &raw.values)?.into_any(),
+        ],
+    )
+}
+
+/// Decode one raw text record of a supported type; other records come back
+/// as they are.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn sat_entity<'py>(raw: &Bound<'py, PyAny>, save_version: i64) -> PyResult<Bound<'py, PyAny>> {
+    let Entity::Raw(entity) = entity_from_python(raw)? else {
+        return Err(PyTypeError::new_err("expected a raw entity"));
+    };
+    match acis_core::sat::decode_entity(entity, save_version).map_err(sat_error)? {
+        Entity::Raw(_) => Ok(raw.clone()),
+        decoded => entity_to_python(raw.py(), &decoded),
+    }
+}
+
+/// Read a text stream: `(header, entities, diagnostics, has_end_marker)`.
+#[cfg(feature = "python-module")]
+#[pyfunction]
+fn parse_sat_model<'py>(
+    data: &Bound<'py, PyBytes>,
+    source_id: &str,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let py = data.py();
+    let bytes = sat_input(data)?;
+    let document = py
+        .detach(|| {
+            acis_core::sat::parse_sat(&bytes, source_id, &acis_core::sat::SatLimits::default())
+        })
+        .map_err(sat_error)?;
+    drop(bytes);
+    acis_py_bridge::ensure_python_model_api(py)?;
+    let entities = PyTuple::new(
+        py,
+        document
+            .model
+            .entities()
+            .iter()
+            .map(|entity| entity_to_python(py, entity))
+            .collect::<PyResult<Vec<_>>>()?,
+    )?;
+    PyTuple::new(
+        py,
+        [
+            sat_header_to_py(py, &document.header)?.into_any(),
+            entities.into_any(),
+            diagnostics_to_py(py, document.model.diagnostics())?.into_any(),
+            document.has_end_marker.into_bound_py_any(py)?,
+        ],
+    )
+}
+
 #[pymethods]
 impl NativeModel {
     #[staticmethod]
@@ -102,6 +284,10 @@ impl NativeModel {
         else {
             return Ok(py.None().into_bound(py));
         };
+        // The qualified profile reads the typed fields of the binary form.
+        if self.inner.metadata().container == Some(acis_core::AcisContainer::Sat) {
+            return Ok(py.None().into_bound(py));
+        }
         let version = self
             .inner
             .metadata()
@@ -112,8 +298,8 @@ impl NativeModel {
         let view = acis_core::tolerant::decode(entity.raw(), version).map_err(model_error)?;
         optional_to_py(py, view.as_ref(), acis_py_bridge::tolerant_to_python)
     }
-    /// Layout-only view for ASM 22400 to 23200; saved scalars and inline
-    /// curves are not qualified.
+    /// Layout-only view of every save format that has a tolerant layout, in
+    /// text and binary; saved scalars and inline curves are not qualified.
     fn tolerant_boundary<'py>(&self, reference: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let py = reference.py();
         let Some(entity) = self
@@ -123,14 +309,11 @@ impl NativeModel {
         else {
             return Ok(py.None().into_bound(py));
         };
-        let version = self
-            .inner
-            .metadata()
-            .save_version
-            .as_ref()
-            .and_then(|v| v.to_string().parse().ok())
-            .unwrap_or(0);
-        let view = acis_core::tolerant::boundary(entity.raw(), version).map_err(model_error)?;
+        let Some(dialect) = acis_core::dialect::Dialect::of_model(&self.inner) else {
+            return Ok(py.None().into_bound(py));
+        };
+        let view =
+            acis_core::tolerant::boundary_with(entity.raw(), &dialect).map_err(model_error)?;
         optional_to_py(py, view.as_ref(), acis_py_bridge::tolerant_to_python)
     }
     #[getter]
@@ -272,6 +455,12 @@ impl NativeModel {
             (stored.closure[0], stored.closure[1]),
         )
             .into_bound_py_any(py)
+    }
+    /// Whether a subtype name stores its spline itself instead of a fit of
+    /// procedural geometry.
+    #[staticmethod]
+    fn stores_exact_spline(kind: &str) -> bool {
+        acis_core::approximation::is_exact(kind)
     }
     fn __repr__(&self) -> String {
         format!(
@@ -495,6 +684,16 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<authoring::AuthoredBrep>()?;
     module.add_function(wrap_pyfunction!(parse_sab_model, module)?)?;
     module.add_function(wrap_pyfunction!(decode_sat_exactsur, module)?)?;
+    module.add_function(wrap_pyfunction!(sat_header, module)?)?;
+    module.add_function(wrap_pyfunction!(sat_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(sat_tokens, module)?)?;
+    module.add_function(wrap_pyfunction!(sat_record_fields, module)?)?;
+    module.add_function(wrap_pyfunction!(sat_entity, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_sat_model, module)?)?;
+    module.add(
+        "SAT_ENTITY_TYPES",
+        PyTuple::new(module.py(), acis_core::SUPPORTED_ENTITY_TYPES)?,
+    )?;
     module.add_class::<NativeModel>()?;
     module.add_function(wrap_pyfunction!(validate_model, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_index, module)?)?;

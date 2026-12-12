@@ -5,9 +5,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import overload
 
-from .model import RawEntity
-from .sat import SatDocument, SatHeader, SatParseError, SatRecord, parse_sat
+from .model import AcisDiagnostic, RawEntity
+from .sat import SatDocument, SatHeader, SatParseError, SatRecord, _call, parse_sat
 from .tokens import EntityRef, SatToken, tokenize_record
+
+__all__ = [
+    "EntityRef",
+    "RawEntity",
+    "SatDocument",
+    "SatEntityGraph",
+    "SatGraphError",
+    "SatHeader",
+    "SatParseError",
+    "SatRecord",
+    "SatToken",
+    "build_entity_graph",
+    "parse_sat_graph",
+    "tokenize_record",
+]
 
 
 class SatGraphError(SatParseError):
@@ -18,6 +33,8 @@ class SatGraphError(SatParseError):
 class SatEntityGraph:
     header: SatHeader
     entities: tuple[RawEntity, ...]
+    #: The diagnostics of the framed document this graph was built from.
+    diagnostics: tuple[AcisDiagnostic, ...] = ()
 
     def __len__(self) -> int:
         return len(self.entities)
@@ -50,61 +67,33 @@ class SatEntityGraph:
         )
 
 
-def _strip_sequence_token(
-    tokens: tuple[SatToken, ...], record: SatRecord, record_index: int
-) -> tuple[SatToken, ...]:
-    if record.sequence_number is None:
-        return tokens
-    if record.sequence_number != record_index:
-        raise SatGraphError(
-            f"record {record_index} declares sequence {record.sequence_number}"
-        )
-    if not tokens or not isinstance(tokens[0], int):
-        raise SatGraphError(f"record {record_index} has no sequence token")
-    return tokens[1:]
-
-
 def build_entity_graph(document: SatDocument) -> SatEntityGraph:
-    """Build and validate the zero-based pointer graph of a parsed SAT file."""
+    """Build and validate the zero-based pointer graph of a parsed SAT file.
 
+    A record starts with its optional sequence number, its type name and its
+    attribute reference; from save format 700 on an entity id follows.
+    """
+
+    from . import _native
+
+    version = document.header.save_version
     entities: list[RawEntity] = []
-    has_entity_ids = document.header.save_version >= 700
-
     for index, record in enumerate(document.records):
-        tokens = _strip_sequence_token(tokenize_record(record.text), record, index)
-        if len(tokens) < 2:
-            raise SatGraphError(f"record {index} is missing its attribute pointer")
-        type_name = tokens[0]
-        attributes = tokens[1]
-        if not isinstance(type_name, str):
-            raise SatGraphError(f"record {index} has a non-string entity type")
-        if type_name != record.entity_type:
-            raise SatGraphError(
-                f"record {index} type mismatch: {type_name!r} != {record.entity_type!r}"
-            )
-        if not isinstance(attributes, EntityRef):
-            raise SatGraphError(f"record {index} has no attribute reference")
-
-        data_start = 2
-        entity_id: int | None = None
-        if has_entity_ids:
-            if len(tokens) < 3 or not isinstance(tokens[2], int):
-                raise SatGraphError(f"record {index} has no integer entity ID")
-            entity_id = tokens[2]
-            data_start = 3
-
+        attributes, entity_id, values = _call(
+            _native.sat_record_fields, record, index, version
+        )
         entities.append(
             RawEntity(
                 index=index,
-                type_name=type_name,
+                type_name=record.entity_type,
                 attributes=attributes,
                 entity_id=entity_id,
-                values=tokens[data_start:],
+                values=values,
                 record=record,
             )
         )
 
-    graph = SatEntityGraph(document.header, tuple(entities))
+    graph = SatEntityGraph(document.header, tuple(entities), document.diagnostics)
     for entity in graph.entities:
         for reference in entity.references():
             graph.resolve(reference)

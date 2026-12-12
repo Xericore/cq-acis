@@ -95,17 +95,10 @@ fn root_scope(raw: &crate::RawEntity, start: usize, kind: Option<&str>) -> bool 
 /// reference after the first unknown/malformed scope is left unresolved.
 pub fn index(model: &AcisModel) -> SubtypeTable {
     let mut table = SubtypeTable::default();
-    if model
-        .metadata()
-        .save_version
-        .as_ref()
-        .map(ToString::to_string)
-        .as_deref()
-        != Some("22700")
-    {
+    if !crate::dialect::is_qualified_binary(model) {
         table
             .diagnostics
-            .push("subtype table requires ASM save version 22700".into());
+            .push("subtype table requires the binary form of ASM save version 22700".into());
         return table;
     }
     let mut reliable = true;
@@ -223,6 +216,11 @@ impl SubtypeResolver {
         &self.table
     }
     pub fn resolve(&self, entity_index: usize) -> Result<Option<ResolvedSubtype>, String> {
+        // The table indexes the typed fields of the binary form; the splines
+        // of a text model are read by `crate::approximation`.
+        if self.model.metadata().container == Some(crate::AcisContainer::Sat) {
+            return Ok(None);
+        }
         resolve(
             &self.model,
             &self.table,

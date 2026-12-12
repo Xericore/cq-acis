@@ -17,13 +17,30 @@ curve or surface; see [stored approximations](#stored-b-spline-approximations).
 | Elliptical cones | Two complete coaxial elliptic sections on the positive nappe, with aligned axes and the same minor/major ratio in `(0, 1)` |
 | Spheres | Closed loopless spheres, qualified periodic bands, complete circular boundaries, and trims that meet at a pole; intersecting holes and non-circular cuts are unsupported |
 | Tori | Regular ring tori, including closed loopless faces and qualified periodic bands; the outer branch of horn and spindle tori as described [below](#singular-points-of-analytic-supports-unreleased) |
-| Explicit NURBS | Experimental clamped, nonperiodic curves and surfaces in the profiles below |
-| Procedural ASM curves and surfaces | The saved B-spline fit, as derived geometry within its saved fit tolerance |
-| Tolerant topology and finite UV trims | Selected ASM profiles described in [tolerant trims](tolerant-trims.md) |
+| Explicit NURBS | Experimental clamped, nonperiodic curves and surfaces in the profiles below; the splines of text records as described in [SAT/SMT text support](sat-support.md#splines) |
+| Procedural curves and surfaces | The saved B-spline fit, as derived geometry within its saved fit tolerance |
+| Tolerant topology and finite UV trims | Selected profiles described in [tolerant trims](tolerant-trims.md) |
 
 Placements must be similarity transforms; general nonuniform scale and shear
 are unsupported. Loopless sphere/torus faces with finite saved ranges are
 rejected. General null-curve edges and multi-edge null loops are unsupported.
+
+## The side of a face on a sphere or a torus
+
+The normal of a sphere points away from its centre, and the normal of a torus
+away from its spine, for a positive (minor) radius; a negative radius turns it
+round. A face is reversed against that normal by its own sense. The chart flag
+of the record (`reverse_v`, kept as `reversed` on the entity) turns the
+direction of a parameter of the saved chart and nothing else.
+
+Up to 0.4.7 the converter read that flag as a third reversal. This did not
+matter for a face bounded by ordinary trims, but a band between two complete
+circles and a cap inside one complete circle were chosen from the wrong side:
+the rest of the tube or of the ball was built instead, which closed into a
+solid with a wrong volume, or was refused (`periodic band has an empty or
+ambiguous domain`) on the outer branch of a spindle torus. Since 0.4.8 the flag
+has no part in the side of a face. A model without such a flag converts to the
+same shape as before.
 
 ## Singular points of analytic supports (unreleased)
 
@@ -134,7 +151,9 @@ source face and the measured deviation.
 ## Explicit NURBS profiles
 
 - **SAT 700:** direct `exactsur` surfaces with `nubs` or `nurbs`, open clamped
-  U/V directions, and no extra fields. Other SAT spline profiles stay raw.
+  U/V directions, and no extra fields are decoded when the file is read. Other
+  text spline records stay raw and are resolved at conversion; see
+  [SAT/SMT text support](sat-support.md#splines).
 - **ASM (every accepted save version):** forward explicit `exact_int_cur`
   curves and `exact_spl_sur` surfaces, including qualified subtype references.
   The profile was observed on ASM 22700 records with embedded subtype version
@@ -160,6 +179,10 @@ procedural definition of intersection curves (`int_int_cur`, `blend_int_cur`,
 `rot_spl_sur`, `sweep_sur`, `cl_loft_spl_sur`, ...). Since 0.4.1 the converter
 uses that fit when a boundary curve or a face support is such a record, for
 every accepted ASM save version, directly or through a subtype reference.
+Since 0.4.8 the same holds for text records of every save format, where the
+subtypes have the names of their family (`surfintcur`, `parcur`, `bldcur`,
+`sumsur`, `rbblnsur`, ...). A text fit that is saved with a tolerance below the
+model `resabs` is held to `resabs`.
 
 - The fit is **derived geometry**. It differs from the source by up to the saved
   fit tolerance, typically 10⁻³ to 10⁻² mm. Exact geometry is never replaced

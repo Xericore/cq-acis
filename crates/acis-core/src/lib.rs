@@ -8,18 +8,23 @@
 pub mod approximation;
 mod asm_nurbs;
 pub mod authoring;
+pub mod dialect;
 pub mod encode;
 pub mod entities;
 pub mod geometry;
 pub mod nurbs;
 pub mod pcurve;
 pub mod sab;
+pub mod sat;
+mod schema;
 pub mod subtypes;
 pub mod supported_curve;
 pub mod tolerant;
+pub mod values;
 pub use entities::*;
 pub use geometry::{GeometryError, Vec3};
 pub use num_bigint::BigInt;
+pub use schema::SUPPORTED_ENTITY_TYPES;
 use std::{error::Error, fmt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

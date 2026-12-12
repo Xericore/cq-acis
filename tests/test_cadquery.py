@@ -124,7 +124,9 @@ class TestCadQueryConversion(unittest.TestCase):
         manifest = ROOT / "corpus" / "manifest.jsonl"
         for line in manifest.read_text(encoding="utf-8").splitlines():
             record = json.loads(line)
-            if record["format"] != "sat":
+            # The reference models: every body is a solid. The public samples
+            # are held to their recorded results by the corpus bench instead.
+            if record["format"] != "sat" or record["id"].startswith("public-"):
                 continue
             counts = record["contents"]["entity_type_counts"]
             with self.subTest(record=record["id"]):

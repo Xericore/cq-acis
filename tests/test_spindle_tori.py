@@ -70,12 +70,17 @@ def plane(height, normal):
                                               a.Vec3(0, 0, normal), a.Vec3(1, 0, 0), False, None, None)
 
 
-def torus(major, minor):
+def torus(major, minor, *, reverse_v=False):
     return lambda index: a.TorusSurfaceEntity(raw(index, 'torus-surface'), N, a.Vec3(0, 0, 0), a.Vec3(0, 0, 1),
-                                              major, minor, a.Vec3(1, 0, 0), False, None, None)
+                                              major, minor, a.Vec3(1, 0, 0), reverse_v, None, None)
 
 
-def button(major=1., minor=3., *, inward=False, top=None):
+def sphere(radius, *, reverse_v=False):
+    return lambda index: a.SphereSurfaceEntity(raw(index, 'sphere-surface'), N, a.Vec3(0, 0, 0), radius,
+                                               a.Vec3(0, 0, 1), a.Vec3(1, 0, 0), reverse_v, None, None)
+
+
+def button(major=1., minor=3., *, inward=False, top=None, reverse_v=False):
     """A disc whose rim is rounded by a quarter of the tube: equator to the top latitude."""
     top = math.pi / 2 if top is None else top
     radius = major + minor * math.cos(top)
@@ -83,8 +88,17 @@ def button(major=1., minor=3., *, inward=False, top=None):
     # Seen from outside the band runs along its lower rim and against its upper one.
     return revolved(rims, [
         (plane(0., -1), False, [(0, True)]),
-        (torus(major, -minor if inward else minor), inward, [(0, False), (1, True)]),
+        (torus(major, -minor if inward else minor, reverse_v=reverse_v), inward, [(0, False), (1, True)]),
         (plane(minor * math.sin(top), 1), False, [(1, False)]),
+    ])
+
+
+def dome(radius=5., height=3., *, reverse_v=False):
+    """The part of a ball above the plane at ``height``: a disc and a cap."""
+    rims = [(math.sqrt(radius ** 2 - height ** 2), height)]
+    return revolved(rims, [
+        (plane(height, -1), False, [(0, True)]),
+        (sphere(radius, reverse_v=reverse_v), False, [(0, False)]),
     ])
 
 
@@ -118,6 +132,28 @@ class SpindleTorusTests(unittest.TestCase):
         converter, shape = self.convert(button(1., 3., inward=True))
         self.assertTrue(shape.isValid())
         self.assertAlmostEqual(shape.Volume(), button_volume(1., 3.), places=8)
+
+    def test_the_chart_flag_does_not_choose_the_side_of_a_band(self):
+        # `reverse_v` turns a parameter of the saved chart. The side a face
+        # lies on follows from its loops and from the sign of the radius: a
+        # band is the one between its two circles, not the rest of the tube.
+        for major, minor in ((1., 3.), (2., 2.), (4., 1.)):   # apple, horn and ring
+            for inward in (False, True):
+                with self.subTest(major=major, minor=minor, inward=inward):
+                    converter, shape = self.convert(button(major, minor, inward=inward, reverse_v=True))
+                    self.assertTrue(shape.isValid())
+                    self.assertEqual(len(shape.Solids()), 1)
+                    self.assertAlmostEqual(shape.Volume(), button_volume(major, minor), places=8)
+
+    def test_the_chart_flag_does_not_choose_the_side_of_a_sphere_cap(self):
+        radius, height = 5., 3.
+        cap = radius - height
+        volume = math.pi * cap ** 2 * (3 * radius - cap) / 3
+        for reverse_v in (False, True):
+            with self.subTest(reverse_v=reverse_v):
+                converter, shape = self.convert(dome(radius, height, reverse_v=reverse_v))
+                self.assertTrue(shape.isValid())
+                self.assertAlmostEqual(shape.Volume(), volume, places=8)
 
     def test_ring_torus_keeps_its_periodic_chart(self):
         converter, shape = self.convert(button(4., 1.))

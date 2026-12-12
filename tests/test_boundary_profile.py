@@ -24,13 +24,29 @@ def view(kind, values, version):
 
 
 class LayoutTests(unittest.TestCase):
-    def test_layout_is_read_on_the_observed_save_versions_only(self):
-        for version in (22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200):
+    def test_layout_follows_the_save_version(self):
+        # From 22500 on, and in later versions of the band, each record ends
+        # with one more integer.
+        for version in (22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200, 23300):
             with self.subTest(version=version):
                 self.assertIsInstance(view('tvertex-vertex', VERTEX, version), TolerantVertex)
                 self.assertIsInstance(view('tedge-edge', replace_at(EDGE, 10, min(version, 22800)), version), TolerantEdge)
                 self.assertIsInstance(view('tcoedge-coedge', COEDGE, version), TolerantCoedge)
-        for version in (22300, 23300, 700):
+        # 21800 to 22400 have no such field.
+        for version in (21800, 22300, 22400):
+            with self.subTest(version=version):
+                self.assertIsInstance(view('tvertex-vertex', VERTEX[:-1], version), TolerantVertex)
+                with self.assertRaises(a.AcisModelError):
+                    view('tvertex-vertex', VERTEX, version)
+        # Before 21800 a vertex stores one tolerance, returned as the last
+        # saved scalar; 20800 has no vertex flag either.
+        self.assertEqual(view('tvertex-vertex', (N, N, 1, N, .02), 21500).saved_scalars, (-1., -1., .02))
+        older = view('tvertex-vertex', (N, N, N, .02), 20800)
+        self.assertEqual((older.source_flag, older.saved_scalars), (0, (-1., -1., .02)))
+        with self.assertRaises(a.AcisModelError):
+            view('tvertex-vertex', VERTEX, 20800)
+        # A save format without a tolerant layout, or outside every band.
+        for version in (400, 1100, 20700):
             self.assertIsNone(view('tvertex-vertex', VERTEX, version))
         self.assertIsNone(view('vertex', (N, N, N), 22800))
         # The qualified view still reads its own version only.
@@ -51,9 +67,13 @@ class LayoutTests(unittest.TestCase):
         for flag in (0, 1, 2):
             self.assertEqual(view('tvertex-vertex', replace_at(VERTEX, 2, flag), 23100).source_flag, flag)
         self.assertEqual(view('tvertex-vertex', (N, N, 0, N, -1., -1., .5, 0), 23100).saved_scalars, (-1., -1., .5))
-        for position, value in ((2, 3), (2, -1), (4, -2.), (5, -.5), (6, math.nan), (7, 1)):
+        for position, value in ((2, 3), (2, -1), (4, -2.), (5, -.5), (6, math.nan), (7, -1)):
             with self.subTest(position=position, value=value), self.assertRaises(a.AcisModelError):
                 view('tvertex-vertex', replace_at(VERTEX, position, value), 23100)
+        # The record ends with a change counter: any non-negative integer.
+        for count in (1, 5):
+            self.assertIsInstance(view('tvertex-vertex', replace_at(VERTEX, 7, count), 23100), TolerantVertex)
+            self.assertIsInstance(view('tedge-edge', replace_at(EDGE, 11, count), 23100), TolerantEdge)
 
     def test_edge_embedded_version_never_exceeds_its_container(self):
         for save, embedded in ((22800, 22800), (23200, 22100), (23100, 23100), (22700, 22601)):
@@ -69,9 +89,9 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(attached.attachment, R(0))
         self.assertIsNone(attached.inline_curve)
         self.assertIsNone(attached.inline_unqualified)
-        for extension in (0, 1, 2, 3):
+        for extension in (0, 1, 2, 3, 40):
             self.assertEqual(view('tcoedge-coedge', replace_at(COEDGE, 14, extension), 23000).extension, extension)
-        for position, value in ((14, 4), (14, -1), (12, 2), (13, 'intcurve'), (9, 2.)):
+        for position, value in ((14, -1), (12, 2), (13, 'intcurve'), (9, 2.)):
             with self.subTest(position=position, value=value), self.assertRaises(a.AcisModelError):
                 view('tcoedge-coedge', replace_at(COEDGE, position, value), 23000)
 

@@ -34,13 +34,35 @@ class TestPinnedCorpus(unittest.TestCase):
         cls.manifest = load_manifest()
 
     def test_manifest_contains_expected_p0_artifacts(self) -> None:
-        self.assertEqual(len(self.manifest), 25)
+        self.assertEqual(len(self.manifest), 56)
         self.assertEqual(
-            sum(record["format"] == "sat" for record in self.manifest), 23
+            sum(record["format"] == "sat" for record in self.manifest), 54
         )
         self.assertEqual(
             sum(record["format"] == "sab" for record in self.manifest), 2
         )
+
+    def test_public_samples_cover_the_families_of_save_formats(self) -> None:
+        versions = {
+            record["save_version"]
+            for record in self.manifest
+            if record["id"].startswith("public-")
+        }
+        # Formats before 7.0, 7.0, ACIS 11 and later, and ShapeManager text.
+        self.assertTrue({400, 500, 600, 700} <= versions)
+        self.assertTrue({1900, 2000, 2700, 2800} <= versions)
+        self.assertTrue({22200, 22400, 23200} <= versions)
+        for record in self.manifest:
+            self.assertTrue((ROOT / record["license"]["notice"]).is_file(), record["id"])
+        # The NOTICE file of an Apache-2.0 source is kept beside its license.
+        attributed = {
+            record["license"]["attribution"]
+            for record in self.manifest
+            if "attribution" in record["license"]
+        }
+        self.assertEqual(attributed, {"corpus/licenses/lkraider-vwx-rosetta-NOTICE"})
+        for path in attributed:
+            self.assertTrue((ROOT / path).is_file(), path)
 
     def test_hashes_and_sizes_match_manifest(self) -> None:
         for record in self.manifest:
@@ -65,7 +87,13 @@ class TestPinnedCorpus(unittest.TestCase):
                     self.assertEqual(
                         len(document.records), document.header.declared_record_count
                     )
-                if document.header.save_version >= 400:
+                # The end marker is optional; some writers leave it out.
+                self.assertEqual(
+                    document.has_end_marker, record["contents"]["has_end_marker"]
+                )
+                if record["id"].startswith(("nist-", "ezdxf-")) and (
+                    document.header.save_version >= 400
+                ):
                     self.assertTrue(document.has_end_marker)
                 entity_types.update(item.entity_type for item in document.records)
 
@@ -112,8 +140,8 @@ class TestPinnedCorpus(unittest.TestCase):
                     if not body.lump.is_null:
                         self.assertEqual(model.resolve(body.lump).raw.type_name, "lump")
 
-        self.assertEqual(raw_count, 62530)
-        self.assertEqual(typed_count, 36533)
+        self.assertEqual(raw_count, 72272)
+        self.assertEqual(typed_count, 44554)
 
 
 if __name__ == "__main__":

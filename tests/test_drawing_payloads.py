@@ -98,12 +98,44 @@ class TestDrawingBinaryVersions(unittest.TestCase):
         self.assertEqual(
             unsupported_layouts(parse_sab_model(relabelled(older, 21800))), {"coedge", "vertex"})
 
-    def test_versions_between_the_observed_ones_are_refused(self) -> None:
+    def test_versions_between_the_observed_ones_are_read_and_marked(self) -> None:
+        # A save version of the band that was not read from a file before is
+        # read with the layouts of its neighbours, and the model says so.
         data = (FIXTURES / "acadsharp_cube_21200.sab").read_bytes()
-        for version in (20900, 21300, 21700, 21900):
+        codes = lambda model: [d.code for d in model.diagnostics]
+        self.assertNotIn("version.unverified", codes(parse_sab_model(data)))
+        for version in (21300, 21700):
+            with self.subTest(version=version):
+                model = parse_sab_model(relabelled(data, version))
+                self.assertEqual(codes(model).count("version.unverified"), 1)
+                self.assertEqual(codes(model)[0], "version.unverified")
+                self.assertIn(str(version), model.diagnostics[0].message)
+                self.assertEqual(unsupported_layouts(model), set())
+                self.assertEqual(model.metadata.save_version, version)
+                self.assertEqual(len(model.bodies()), 1)
+                self.assertEqual(len(typed(model, VertexEntity)), 8)
+        # The layout gates still apply inside the band.
+        self.assertEqual(unsupported_layouts(parse_sab_model(relabelled(data, 20900))), {"vertex"})
+        self.assertEqual(unsupported_layouts(parse_sab_model(relabelled(data, 21900))), {"coedge"})
+        # Numbers outside the bands of the container are refused.
+        for version in (20700, 22000, 1100):
             with self.subTest(version=version):
                 with self.assertRaisesRegex(ValueError, f"unsupported SAB save version {version}"):
                     parse_sab_model(relabelled(data, version))
+
+    def test_text_between_the_observed_versions_is_read_and_marked(self) -> None:
+        text = (FIXTURES / "acadsharp_cube_21200.sat").read_text("ascii")
+        for version in (21300, 21700):
+            with self.subTest(version=version):
+                model = parse_sat_model(text.replace("21200", str(version), 1))
+                self.assertEqual([d.code for d in model.diagnostics], ["version.unverified"])
+                self.assertIn(str(version), model.diagnostics[0].message)
+                self.assertEqual(len(typed(model, VertexEntity)), 8)
+                self.assertEqual(model.as_acis_model().diagnostics, model.diagnostics)
+        for version in (20700, 10000, 104):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(ValueError, f"unsupported SAT save version {version}"):
+                    parse_sat_model(text.replace("21200", str(version), 1))
 
     def test_text_of_the_same_versions_is_decoded(self) -> None:
         for version in (21200, 21500):

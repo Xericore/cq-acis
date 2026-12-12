@@ -1,7 +1,9 @@
 //! Bounded SAB/ASM active-record decoder. No SAT serialization is involved.
 //! Tag grammar: ezdxf (MIT) and cadmpeg format notes (CC-BY-4.0), cited in
 //! docs/sab-support.md. History remains an explicit opaque source attachment.
-use crate::*;
+//! The record layouts are shared with the text reader ([`crate::schema`]) and
+//! the admitted save formats are those of [`crate::dialect`].
+use crate::{dialect::Dialect, schema, *};
 use std::{error::Error, fmt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +73,9 @@ enum Value {
     Float(f64),
     Ref(EntityRef),
     Text(String),
-    Bool(bool),
-    Vec3(Vec3),
+    /// A field that the model keeps as its bytes: a logical, a position or
+    /// vector, a scope delimiter, and a string that is not UTF-8. The record
+    /// layouts read these bytes ([`crate::values::Cursor`]).
     Opaque,
 }
 #[derive(Debug, Clone)]
@@ -184,15 +187,17 @@ impl<'a> Cursor<'a> {
                     }
                 }
             }
-            10 => Value::Bool(true),
-            11 => Value::Bool(false),
+            10 | 11 => Value::Opaque,
             12 => Value::Ref(EntityRef(self.word()?)),
             13 | 14 => {
                 let len = self.u8()? as usize;
                 Value::Text(self.text(len)?)
             }
             15..=17 => Value::Opaque,
-            19 | 20 => Value::Vec3((self.f64()?, self.f64()?, self.f64()?).into()),
+            19 | 20 => {
+                self.take(24)?;
+                Value::Opaque
+            }
             22 => {
                 self.take(16)?;
                 Value::Opaque
@@ -212,10 +217,17 @@ impl<'a> Cursor<'a> {
             },
         ))
     }
+    /// A header string. A writer stores it in the code page of its machine;
+    /// bytes that are not UTF-8 are kept one to one (as Latin-1 characters)
+    /// and counted with the other undecoded strings.
     fn header_string(&mut self) -> Result<String> {
         let (tag, t) = self.token()?;
         match (tag, t.value) {
             (7, Value::Text(s)) => Ok(s),
+            (7, Value::Opaque) => Ok(self.data[t.start + 2..t.end]
+                .iter()
+                .map(|byte| *byte as char)
+                .collect()),
             _ => Err(error(t.start, "expected header string tag 7")),
         }
     }
@@ -228,19 +240,22 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// ASM save versions admitted by [`parse_sab`]: the ones seen in files. The
-/// number in between (22100) has not been seen and is refused.
+/// ASM save versions that were read from files. [`parse_sab`] also admits the
+/// other numbers of the band (see [`Dialect::binary`]) and marks the model
+/// with a `version.unverified` diagnostic.
 pub const ASM_SAVE_VERSIONS: [i64; 12] = [
     22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200,
 ];
 
-/// Save versions admitted for the `ACIS BinaryFile` container: the ones seen
-/// in files. AutoCAD stores 20800 in drawings of the 2004 format, 21200 in
-/// the 2007 format, 21500 in the 2010 format and 21800 in the 2013 format.
-pub const SAB_SAVE_VERSIONS: [i64; 4] = [20800, 21200, 21500, 21800];
+/// Save versions of the `ACIS BinaryFile` container that were read from
+/// files. AutoCAD stores 20800 in drawings of the 2004 format, 21200 in the
+/// 2007 format, 21500 in the 2010 format and 21800 in the 2013 format; 400
+/// and 700 are the formats of ACIS 4.0 and 7.0.
+pub const SAB_SAVE_VERSIONS: [i64; 6] = [400, 700, 20800, 21200, 21500, 21800];
 
-/// Read only explicitly admitted save formats; individual entity schemas must
-/// also consume their complete field sequence. Unknown entities remain raw.
+/// Read the save formats of [`Dialect::binary`]; individual entity schemas
+/// must also consume their complete field sequence. Unknown entities remain
+/// raw.
 pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<SabDocument> {
     if data.len() > limits.max_bytes {
         return Err(error(0, "input exceeds byte limit"));
@@ -266,14 +281,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
         undecoded_strings: 0,
     };
     let version = c.word()?;
-    let allowed = match container {
-        AcisContainer::Sab => SAB_SAVE_VERSIONS.contains(&version),
-        AcisContainer::AsmSab => ASM_SAVE_VERSIONS.contains(&version),
-        _ => false,
-    };
-    if !allowed {
-        return Err(error(15, format!("unsupported SAB save version {version}")));
-    }
+    let dialect = Dialect::binary(container, version).map_err(|e| error(15, e.to_string()))?;
     let record_count = c.word()?;
     let entity_count = c.word()?;
     let flags = c.word()?;
@@ -303,6 +311,24 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
     };
     let mut entities: Vec<Entity> = Vec::new();
     let mut diagnostics = Vec::new();
+    if !dialect.verified {
+        diagnostics.push(AcisDiagnostic {
+            code: "version.unverified".into(),
+            message: dialect.unverified_message(),
+            entity_index: None,
+            source: None,
+        });
+    }
+    // A unit of -1 means that the writer set none.
+    let units_mm = (header.scale > 0.0).then_some(header.scale);
+    if units_mm.is_none() {
+        diagnostics.push(AcisDiagnostic {
+            code: "units.unset".into(),
+            message: "The header declares no length unit; lengths are read as stored".into(),
+            entity_index: None,
+            source: None,
+        });
+    }
     let mut history = None;
     let mut ended = false;
     let mut opaque_count = 0;
@@ -383,19 +409,28 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
             tokens.push(t);
         }
         let index = entities.len();
-        let mut reader = Reader {
-            tokens: &tokens,
-            pos: 0,
-            offset: start,
+        // The record starts with its attribute reference and, from save
+        // format 700 on, its entity id.
+        let attributes = match tokens.first().map(|t| &t.value) {
+            Some(Value::Ref(reference)) => *reference,
+            Some(_) => return Err(error(start, "expected reference")),
+            None => return Err(error(start, "missing entity field")),
         };
-        let attributes = reader.reference()?;
-        let entity_id = reader.integer()?;
+        let (entity_id, head) = if dialect.has_entity_id() {
+            match tokens.get(1).map(|t| &t.value) {
+                Some(Value::Int(id)) => (Some((*id).into()), 2),
+                Some(_) => return Err(error(start, "expected integer")),
+                None => return Err(error(start, "missing entity field")),
+            }
+        } else {
+            (None, 1)
+        };
         let source = SourceSpan {
             source_id: source_id.into(),
             start_offset: start,
             end_offset: c.pos,
         };
-        let values = tokens[2..]
+        let values = tokens[head..]
             .iter()
             .map(|t| match &t.value {
                 Value::Ref(v) => AcisValue::Reference(*v),
@@ -409,7 +444,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
             index,
             type_name: name,
             attributes,
-            entity_id: Some(entity_id.into()),
+            entity_id,
             values,
             record: None,
             source: Some(source.clone()),
@@ -419,7 +454,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
             .map_err(|message| error(start, message))
             .and_then(|decoded| match decoded {
                 Some(entity) => Ok(Some(entity)),
-                None => decode(&mut reader, raw.clone(), header.save_version),
+                None => schema::decode(&raw, &dialect).map_err(|e| error(start, e.message)),
             }) {
             Ok(Some(entity)) => entity,
             Ok(None) => {
@@ -471,7 +506,9 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
     if !ended {
         return Err(error(c.pos, "missing end marker"));
     }
-    if entities.first().map(|e| e.raw().type_name.as_str()) != Some("asmheader") {
+    if dialect.has_asmheader()
+        && entities.first().map(|e| e.raw().type_name.as_str()) != Some("asmheader")
+    {
         return Err(error(header.data_offset, "expected asmheader record zero"));
     }
     if c.undecoded_strings > 0 {
@@ -495,7 +532,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
         });
     }
     let metadata = AcisMetadata {
-        units_mm: Some(scale),
+        units_mm,
         resabs: Some(resabs),
         resnor: Some(resnor),
         container: Some(container),
@@ -503,7 +540,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
         product_id: Some(header.product_id.clone()),
         modeler_version: Some(header.modeler_version.clone()),
         creation_date: Some(header.creation_date.clone()),
-        dialect: Some(format!("sab/{version}/{}-byte", width)),
+        dialect: Some(dialect.label(Some(width))),
     };
     let model =
         AcisModel::new(metadata, entities, diagnostics).map_err(|e| error(c.pos, e.to_string()))?;
@@ -512,350 +549,6 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
         model,
         history,
     })
-}
-
-struct Reader<'a> {
-    tokens: &'a [Token],
-    pos: usize,
-    offset: usize,
-}
-impl Reader<'_> {
-    fn next(&mut self) -> Result<&Value> {
-        let t = self
-            .tokens
-            .get(self.pos)
-            .ok_or_else(|| error(self.offset, "missing entity field"))?;
-        self.pos += 1;
-        Ok(&t.value)
-    }
-    fn peek(&self) -> Option<&Value> {
-        self.tokens.get(self.pos).map(|t| &t.value)
-    }
-    fn reference(&mut self) -> Result<EntityRef> {
-        match self.next()? {
-            Value::Ref(v) => Ok(*v),
-            _ => Err(error(self.offset, "expected reference")),
-        }
-    }
-    fn integer(&mut self) -> Result<i64> {
-        match self.next()? {
-            Value::Int(v) => Ok(*v),
-            _ => Err(error(self.offset, "expected integer")),
-        }
-    }
-    fn number(&mut self) -> Result<f64> {
-        match self.next()? {
-            Value::Float(v) if v.is_finite() => Ok(*v),
-            _ => Err(error(self.offset, "expected finite double")),
-        }
-    }
-    fn vector(&mut self) -> Result<Vec3> {
-        match self.next()? {
-            Value::Vec3(v) if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() => Ok(*v),
-            _ => Err(error(self.offset, "expected finite vector")),
-        }
-    }
-    fn boolean(&mut self) -> Result<bool> {
-        match self.next()? {
-            Value::Bool(v) => Ok(*v),
-            _ => Err(error(self.offset, "expected Boolean")),
-        }
-    }
-    fn text(&mut self) -> Result<String> {
-        match self.next()? {
-            Value::Text(v) => Ok(v.clone()),
-            _ => Err(error(self.offset, "expected string")),
-        }
-    }
-    fn bound(&mut self) -> Result<Option<f64>> {
-        if self.boolean()? {
-            Ok(Some(self.number()?))
-        } else {
-            Ok(None)
-        }
-    }
-    fn range(&mut self) -> Result<Option<ParameterRange>> {
-        Ok(Some(ParameterRange {
-            lower: self.bound()?,
-            upper: self.bound()?,
-        }))
-    }
-    fn finish(&self) -> Result<()> {
-        if self.pos == self.tokens.len() {
-            Ok(())
-        } else {
-            Err(error(
-                self.offset,
-                format!("{} unconsumed entity fields", self.tokens.len() - self.pos),
-            ))
-        }
-    }
-}
-fn decode(r: &mut Reader<'_>, raw: RawEntity, save_version: u32) -> Result<Option<Entity>> {
-    let name = raw.type_name.clone();
-    let entity = match name.as_str() {
-        "body" => Entity::Body(BodyEntity {
-            raw,
-            pattern: r.reference()?,
-            lump: r.reference()?,
-            wire: r.reference()?,
-            transform: r.reference()?,
-        }),
-        "lump" => Entity::Lump(LumpEntity {
-            raw,
-            pattern: r.reference()?,
-            next_lump: r.reference()?,
-            shell: r.reference()?,
-            body: r.reference()?,
-        }),
-        "shell" => Entity::Shell(ShellEntity {
-            raw,
-            pattern: r.reference()?,
-            next_shell: r.reference()?,
-            subshell: r.reference()?,
-            face: r.reference()?,
-            wire: r.reference()?,
-            lump: r.reference()?,
-        }),
-        "face" => {
-            let pattern = r.reference()?;
-            let next_face = r.reference()?;
-            let loop_ref = r.reference()?;
-            let shell = r.reference()?;
-            let subshell = r.reference()?;
-            let surface = r.reference()?;
-            let reversed = r.boolean()?;
-            let double_sided = r.boolean()?;
-            let containment_in = if double_sided {
-                Some(r.boolean()?)
-            } else {
-                None
-            };
-            Entity::Face(FaceEntity {
-                raw,
-                pattern,
-                next_face,
-                loop_ref,
-                shell,
-                subshell,
-                surface,
-                reversed,
-                double_sided,
-                containment_in,
-            })
-        }
-        "loop" => Entity::Loop(LoopEntity {
-            raw,
-            pattern: r.reference()?,
-            next_loop: r.reference()?,
-            coedge: r.reference()?,
-            face: r.reference()?,
-        }),
-        "coedge" => {
-            let pattern = r.reference()?;
-            let next_coedge = r.reference()?;
-            let previous_coedge = r.reference()?;
-            let partner_coedge = r.reference()?;
-            let edge = r.reference()?;
-            let reversed = r.boolean()?;
-            let loop_ref = r.reference()?;
-            // The selector in front of the pcurve exists from 21800 on.
-            if save_version >= 21800 && r.integer()? != 0 {
-                return Err(error(r.offset, "unsupported coedge selector"));
-            }
-            let pcurve = r.reference()?;
-            Entity::Coedge(CoedgeEntity {
-                raw,
-                pattern,
-                next_coedge,
-                previous_coedge,
-                partner_coedge,
-                edge,
-                reversed,
-                loop_ref,
-                pcurve,
-            })
-        }
-        "edge" => Entity::Edge(EdgeEntity {
-            raw,
-            pattern: r.reference()?,
-            start_vertex: r.reference()?,
-            start_parameter: Some(r.number()?),
-            end_vertex: r.reference()?,
-            end_parameter: Some(r.number()?),
-            coedge: r.reference()?,
-            curve: r.reference()?,
-            reversed: r.boolean()?,
-            convexity: Some(r.text()?),
-        }),
-        "vertex" => {
-            let pattern = r.reference()?;
-            let edge = r.reference()?;
-            // The flag in front of the point exists from 21200 on.
-            if save_version >= 21200 {
-                let _source_vertex_flag = r.integer()?;
-            }
-            let point = r.reference()?;
-            Entity::Vertex(VertexEntity {
-                raw,
-                pattern,
-                edge,
-                point,
-            })
-        }
-        "point" => Entity::Point(PointEntity {
-            raw,
-            pattern: r.reference()?,
-            location: r.vector()?,
-        }),
-        "straight-curve" | "straight" => Entity::StraightCurve(StraightCurveEntity {
-            raw,
-            pattern: r.reference()?,
-            origin: r.vector()?,
-            direction: r.vector()?,
-            parameter_range: r.range()?,
-        }),
-        "ellipse-curve" | "ellipse" => Entity::EllipseCurve(EllipseCurveEntity {
-            raw,
-            pattern: r.reference()?,
-            center: r.vector()?,
-            normal: r.vector()?,
-            major_axis: r.vector()?,
-            ratio: r.number()?,
-            parameter_range: r.range()?,
-        }),
-        "plane-surface" | "plane" => Entity::PlaneSurface(PlaneSurfaceEntity {
-            raw,
-            pattern: r.reference()?,
-            origin: r.vector()?,
-            normal: r.vector()?,
-            u_direction: r.vector()?,
-            reverse_v: r.boolean()?,
-            u_range: r.range()?,
-            v_range: r.range()?,
-        }),
-        "cone-surface" | "cone" => {
-            let pattern = r.reference()?;
-            let center = r.vector()?;
-            let axis = r.vector()?;
-            let major_axis = r.vector()?;
-            let ratio = r.number()?;
-            let profile_range = r.range()?;
-            let sin_half_angle = r.number()?;
-            let cos_half_angle = r.number()?;
-            let parameter_scale = r.number()?;
-            let reversed = r.boolean()?;
-            let u_range = r.range()?;
-            let v_range = r.range()?;
-            let radius = major_axis.magnitude();
-            if radius <= 0.0
-                || parameter_scale <= 0.0
-                || ratio == 0.0
-                || cos_half_angle.abs() <= 1e-12
-                || (sin_half_angle * sin_half_angle + cos_half_angle * cos_half_angle - 1.0).abs()
-                    > 1e-9
-            {
-                return Err(error(r.offset, "invalid cone frame/angle/scale"));
-            }
-            Entity::ConeSurface(ConeSurfaceEntity {
-                raw,
-                pattern,
-                center,
-                axis,
-                major_axis,
-                ratio,
-                profile_range,
-                sin_half_angle,
-                cos_half_angle,
-                reference_radius: radius,
-                parameter_scale,
-                reversed,
-                u_range,
-                v_range,
-            })
-        }
-        "sphere-surface" | "sphere" => Entity::SphereSurface(SphereSurfaceEntity {
-            raw,
-            pattern: r.reference()?,
-            center: r.vector()?,
-            radius: r.number()?,
-            u_direction: r.vector()?,
-            pole: r.vector()?,
-            reversed: r.boolean()?,
-            u_range: r.range()?,
-            v_range: r.range()?,
-        }),
-        "torus-surface" | "torus" => Entity::TorusSurface(TorusSurfaceEntity {
-            raw,
-            pattern: r.reference()?,
-            center: r.vector()?,
-            axis: r.vector()?,
-            major_radius: r.number()?,
-            minor_radius: r.number()?,
-            u_direction: r.vector()?,
-            reversed: r.boolean()?,
-            u_range: r.range()?,
-            v_range: r.range()?,
-        }),
-        "transform" => {
-            let text_form = matches!(r.peek(), Some(Value::Text(_)));
-            if text_form {
-                // SAT-style text form: 16 whitespace-separated fields.
-                let text = r.text()?;
-                let words = text.split_whitespace().collect::<Vec<_>>();
-                if words.len() != 16 {
-                    return Err(error(r.offset, "transform requires 16 fields"));
-                }
-                let numbers = words[..13]
-                    .iter()
-                    .map(|s| {
-                        s.parse::<f64>()
-                            .map_err(|_| error(r.offset, "invalid transform number"))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                if !numbers.iter().all(|x| x.is_finite()) {
-                    return Err(error(r.offset, "nonfinite transform"));
-                }
-                let flag = |i, a, b| {
-                    if words[i] == a {
-                        Ok(true)
-                    } else if words[i] == b {
-                        Ok(false)
-                    } else {
-                        Err(error(r.offset, "invalid transform flag"))
-                    }
-                };
-                Entity::Transform(TransformEntity {
-                    raw,
-                    matrix_values: numbers[..12].try_into().unwrap(),
-                    scale: numbers[12],
-                    rotated: flag(13, "rotate", "no_rotate")?,
-                    reflected: flag(14, "reflect", "no_reflect")?,
-                    sheared: flag(15, "shear", "no_shear")?,
-                })
-            } else {
-                // ASM binary form (observed in Inventor's embedded ASM 22000):
-                // three row vectors and the translation as tagged vectors, then
-                // the scale and the rotate / reflect / shear flags.
-                let mut matrix_values = [0.0; 12];
-                for row in matrix_values.chunks_exact_mut(3) {
-                    let v = r.vector()?;
-                    row.copy_from_slice(&[v.x, v.y, v.z]);
-                }
-                Entity::Transform(TransformEntity {
-                    raw,
-                    matrix_values,
-                    scale: r.number()?,
-                    rotated: r.boolean()?,
-                    reflected: r.boolean()?,
-                    sheared: r.boolean()?,
-                })
-            }
-        }
-        _ => return Ok(None),
-    };
-    r.finish()?;
-    Ok(Some(entity))
 }
 
 #[cfg(test)]

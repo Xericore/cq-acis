@@ -12,20 +12,23 @@ CadQuery/OpenCascade shapes.
 
 ## Features
 
-- Read legacy and modern SAT headers, counted strings, and entity references.
-- Decode SAT save versions 105, 400, 600, and 700, plus selected SAB and
-  Autodesk ShapeManager binary profiles.
+- Read SAT and SMT text of ACIS 1.5 to 7.0, of ACIS 11 and later, and of
+  Autodesk ShapeManager, with one Rust reader and one table of save formats
+  shared with the binary form.
+- Read selected SAB and Autodesk ShapeManager binary profiles.
 - Convert supported lines, circles, ellipses, planes, cylinders, cones,
   spheres, and tori, with experimental support for explicit NURBS and
   selected tolerant boundaries.
-- Convert procedural ASM curves and surfaces through the B-spline fit saved
-  beside them, reported as derived geometry with its fit tolerance.
+- Convert spline curves and surfaces stored in text and binary records, and
+  procedural curves and surfaces through the B-spline fit saved beside them,
+  reported as derived geometry with its fit tolerance.
 - Return the faces of a body that is not a solid, such as the region or the
   surface of a drawing, without sewing them.
 - Inspect topology, metadata, diagnostics, and the source data of unknown records.
 - Use a shared model API to connect external decoders to the CadQuery converter.
 
-See [geometry support and limitations](docs/geometry-support.md) and
+See [geometry support and limitations](docs/geometry-support.md),
+[SAT/SMT text support](docs/sat-support.md) and
 [SAB/ASM support](docs/sab-support.md) for the accepted profiles.
 
 ## Installation

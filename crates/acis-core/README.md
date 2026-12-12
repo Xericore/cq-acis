@@ -48,6 +48,13 @@ see [SAB/ASM support](https://github.com/monozukuri-ai/cq-acis/blob/main/docs/sa
 for version and history limitations. Inventor containers must be extracted
 separately before passing SAB bytes to the parser.
 
+`sat::parse_sat` reads the text form (SAT, SMT) into the same model; see
+[SAT/SMT text support](https://github.com/monozukuri-ai/cq-acis/blob/main/docs/sat-support.md).
+Both readers share the record layouts and one table of save formats
+(`dialect::Dialect`): a format inside a supported band that was not read from
+a file before is read with the layouts of its band and marked with a
+`version.unverified` diagnostic.
+
 Explicit clamped NURBS curves/surfaces, sphere and torus entities, and partial
 tolerant topology/subtype views are available within the
 [documented geometry scope](https://github.com/monozukuri-ai/cq-acis/blob/main/docs/geometry-support.md).

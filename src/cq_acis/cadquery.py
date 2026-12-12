@@ -340,6 +340,8 @@ class CadQueryConverter:
         self.approximations: list[dict] = []
         self.approximation_failures: dict[int, str] = {}
         self.approximated_face_repairs: list[dict] = []
+        self.unsaved_spline_intervals: list[dict] = []
+        self._unsaved_intervals = {}
         self._approximation_tolerances: dict[int, float] = {}
         self._approximation_closures: dict[int, tuple[int, int]] = {}
         self.subtype_failures: dict[int, str] = {}
@@ -352,6 +354,11 @@ class CadQueryConverter:
         if self._extension_native is None:
             self._extension_native = NativeModel.from_model(self.model)
         return self._extension_native
+
+    def _text_model(self) -> bool:
+        """Whether the model was read from text (SAT, SMT)."""
+        from .model import AcisContainer
+        return self.model.metadata.container is AcisContainer.SAT
 
     def _resolve_geometry(self, reference):
         entity = self.model.resolve(reference)
@@ -406,6 +413,23 @@ class CadQueryConverter:
             return None
         geometry, kind, fit_tolerance, definition_entity, closure = stored
         unit_scale = self.model.metadata.units_mm or 1.0
+        if self._text_model():
+            resabs = self.model.metadata.resabs or 1e-6
+            if NativeModel.stores_exact_spline(kind) and fit_tolerance <= resabs:
+                # The record stores this spline itself, so it is the source
+                # geometry and not a fit: it is not listed in
+                # ``approximations``. A curve is still a general boundary of
+                # the faces it bounds, and a periodic spline is trimmed in
+                # its periodic parameter. Both use the constructions of faces
+                # bounded by stored fits (the seam of the chart, the apex of
+                # a cone inside its rim), held to the model resolution.
+                if entity.type_name == 'intcurve-curve' or 2 in tuple(closure):
+                    self._approximation_tolerances[entity.index] = resabs * unit_scale
+                    self._approximation_closures[entity.index] = tuple(closure)
+                return geometry
+            # Text writes a fit tolerance of zero for some fits; the model
+            # precision is the least a fit can differ by.
+            fit_tolerance = max(fit_tolerance, resabs)
         self._approximation_tolerances[entity.index] = fit_tolerance * unit_scale
         self._approximation_closures[entity.index] = tuple(closure)
         self.approximations.append({
@@ -808,6 +832,7 @@ class CadQueryConverter:
         elif isinstance(curve, EllipseCurveEntity):
             result = self._ellipse_edge(edge, coedge, curve, placement)
         elif isinstance(curve, BSplineCurveEntity):
+            edge = self._unsaved_spline_interval(edge, curve, placement)
             result = self._bspline_edge(edge, coedge, curve, placement)
         else:
             result = None
@@ -932,6 +957,78 @@ class CadQueryConverter:
                        else "saved 3D curve, oriented endpoints and checked tolerant vertex bounds"),
         })
         return max(deviations)
+
+    def _unsaved_spline_interval(self, edge, curve, placement):
+        """Give a spline edge of a save format without edge parameters its interval.
+
+        Save formats before 500 store no parameters on an edge: it runs along
+        its curve from its start vertex to its end vertex, backwards when it
+        is reversed. Each end has to be the one point of the curve within the
+        model tolerance of its vertex, and a closed edge takes the whole
+        closed curve. Anything else leaves the edge as it is, and it is
+        refused for its missing parameters.
+        """
+        if edge.start_parameter is not None and edge.end_parameter is not None:
+            return edge
+        key = (edge.index, placement)
+        if key not in self._unsaved_intervals:
+            self._unsaved_intervals[key] = self._measure_spline_interval(edge, curve, placement)
+        return self._unsaved_intervals[key]
+
+    def _measure_spline_interval(self, edge, curve, placement):
+        from dataclasses import replace
+        from OCP.Geom import Geom_BSplineCurve
+        from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+        from OCP.TColgp import TColgp_Array1OfPnt
+        from OCP.TColStd import TColStd_Array1OfReal, TColStd_Array1OfInteger
+        from OCP.gp import gp_Pnt
+
+        def array(values, cls):
+            result = cls(1, len(values))
+            for i, value in enumerate(values, 1):
+                result.SetValue(i, value)
+            return result
+        try:
+            curve.validate()
+            ocp = Geom_BSplineCurve(
+                array([gp_Pnt(*placement.point(p)) for p in curve.poles], TColgp_Array1OfPnt),
+                array(curve.weights, TColStd_Array1OfReal), array(curve.knots, TColStd_Array1OfReal),
+                array(curve.multiplicities, TColStd_Array1OfInteger), curve.degree, False)
+        except Exception:  # noqa: BLE001 - the edge is refused where it is built
+            return edge
+        first, last = curve.knots[0], curve.knots[-1]
+        resolution = 1e-9 * (last - first)
+
+        def parameters(reference):
+            location = placement.point_vector(self._vertex_location(reference, context="B-spline endpoint"))
+            point = gp_Pnt(location.x, location.y, location.z)
+            found = [t for t in (first, last) if ocp.Value(t).Distance(point) <= self.tolerance]
+            projector = GeomAPI_ProjectPointOnCurve(point, ocp, first, last)
+            for index in range(1, projector.NbPoints() + 1):
+                t = projector.Parameter(index)
+                if (projector.Distance(index) <= self.tolerance
+                        and all(abs(t - other) > resolution for other in found)):
+                    found.append(t)
+            return found
+
+        sign = -1 if edge.reversed else 1
+        if edge.start_vertex.index == edge.end_vertex.index:
+            at_seam = parameters(edge.start_vertex)
+            if not (first in at_seam and last in at_seam):
+                return edge
+            pairs = [(first, last) if sign > 0 else (last, first)]
+        else:
+            pairs = [(start, end) for start in parameters(edge.start_vertex)
+                     for end in parameters(edge.end_vertex) if sign * (end - start) > resolution]
+        if len(pairs) != 1:
+            return edge
+        (start, end), = pairs
+        self.unsaved_spline_intervals.append({
+            "edge": edge.index, "curve": curve.index, "interval": [start, end],
+            "method": "curve parameters of the two vertices; the save format stores none",
+        })
+        # An edge stores the parameters of its own direction.
+        return replace(edge, start_parameter=sign * start, end_parameter=sign * end)
 
     def _bspline_edge(self, edge, coedge, curve, placement):
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
@@ -2546,6 +2643,19 @@ class CadQueryConverter:
                                          "latitude_limit": limit, "latitudes": [low, high], "area_mm2": area})
         return result
 
+    @staticmethod
+    def _closed_analytic_flip(face, surface) -> bool:
+        """Whether a face of a sphere or a torus looks against the outward normal.
+
+        The normal of the surface points away from the centre of a sphere and
+        from the spine of a torus for a positive (minor) radius, and towards
+        it for a negative one. The chart flag of the record (``reverse_v``)
+        turns the direction of a parameter only: it says nothing about the
+        side the surface faces, so it has no part in this.
+        """
+        signed_radius = surface.radius if isinstance(surface, SphereSurfaceEntity) else surface.minor_radius
+        return face.reversed ^ (signed_radius < 0)
+
     def _periodic_band(self, face, surface, loops, placement, geometry):
         """Recognize two complete analytic isocircles and preserve their senses."""
         from OCP.BRepAdaptor import BRepAdaptor_Curve
@@ -2554,8 +2664,7 @@ class CadQueryConverter:
         if not self._is_full_revolution_face(loops):
             return None
         boundaries = []
-        signed_radius = surface.radius if isinstance(surface, SphereSurfaceEntity) else surface.minor_radius
-        flip = face.reversed ^ surface.reversed ^ (signed_radius < 0)
+        flip = self._closed_analytic_flip(face, surface)
         for loop in loops:
             coedge = self._coedges(loop)[0]
             edge = self._edge(coedge, placement)
@@ -2635,8 +2744,7 @@ class CadQueryConverter:
         if not builder.IsDone():
             raise CadQueryConversionError(f"face ${face.index}: analytic trim failed")
         result = self.cq.Face(builder.Face())
-        signed_radius = surface.radius if isinstance(surface, SphereSurfaceEntity) else surface.minor_radius
-        if face.reversed ^ surface.reversed ^ (signed_radius < 0):
+        if self._closed_analytic_flip(face, surface):
             result = self._reverse_face(result)
         return result
 
@@ -2656,7 +2764,7 @@ class CadQueryConverter:
         from OCP.TopAbs import TopAbs_REVERSED
         from OCP.gp import gp_Pln, gp_Pnt, gp_Dir
         circles = []
-        flip = face.reversed ^ surface.reversed ^ (surface.radius < 0)
+        flip = self._closed_analytic_flip(face, surface)
         for loop in loops:
             coedges = self._coedges(loop)
             if len(coedges) != 1:

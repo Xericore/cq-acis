@@ -57,6 +57,309 @@
         {"id": "ezdxf-cube-asm-sab-21800", "kind": "python_constant", "source_path": "tests/test_05_tools/conftest.py", "source_blob_sha1": "ba061f97f96ef30ee53633a6626d6dec417151bd", "source_size": 111195, "constant": "CUBE777_SAB_R2013", "target_path": "corpus/data/ezdxf/cube_asm_sab_21800.sab", "dialect": "asm_sab", "expected_save_version": 21800},
         {"id": "ezdxf-cube-asm-sab-22300", "kind": "python_constant", "source_path": "tests/test_05_tools/conftest.py", "source_blob_sha1": "ba061f97f96ef30ee53633a6626d6dec417151bd", "source_size": 111195, "constant": "CUBE777_SAB_R2018", "target_path": "corpus/data/ezdxf/cube_asm_sab_22300.sab", "dialect": "asm_sab", "expected_save_version": 22300}
       ]
+    },
+    {
+      "id": "public-adafruit-adafruit-cad-parts",
+      "repository": "adafruit/Adafruit_CAD_Parts",
+      "commit": "9f2a89f3d5c3491886d58cb7fe83385417563cf4",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "19a9cd8546f62f1fe25919da52882cb67c52dbba",
+        "source_size": 1076,
+        "target_path": "corpus/licenses/adafruit-adafruit-cad-parts-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-adafruit-adafruit-cad-parts-3429-mini-arcade-button", "kind": "file", "source_path": "3429 Mini Arcade Button/3429 Mini Arcade Button.smt", "source_blob_sha1": "ba2e516e90e58a168735f2969fbf6a5d64ccff86", "source_size": 113524, "target_path": "corpus/data/public/adafruit-adafruit-cad-parts/3429-mini-arcade-button.smt", "dialect": "asm_sat", "expected_save_version": 22400},
+        {"id": "public-adafruit-adafruit-cad-parts-335-mosfet-n-channel", "kind": "file", "source_path": "355 MOSFET P-channel/335 MOSFET N-channel.smt", "source_blob_sha1": "6b5cd0bb800693d30517bec9ae56fca377991f83", "source_size": 101088, "target_path": "corpus/data/public/adafruit-adafruit-cad-parts/335-mosfet-n-channel.smt", "dialect": "asm_sat", "expected_save_version": 22400}
+      ]
+    },
+    {
+      "id": "public-adrian-amoddio-wildlife-detection-camera-system",
+      "repository": "Adrian-Amoddio/wildlife-detection-camera-system",
+      "commit": "4e3b064b87c3ac75f2380077e099e57d5ff0caa2",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "4b2721e6e2bc41dca7f7e5df6ca45ce5ae5a99f9",
+        "source_size": 1071,
+        "target_path": "corpus/licenses/adrian-amoddio-wildlife-detection-camera-system-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-adrian-amoddio-wildlife-detection-camera-system-aluminium-flange-v2", "kind": "file", "source_path": "hardware/aluminium-flange-files/Aluminium_Flange v2.sat", "source_blob_sha1": "0f86dc103d84789f1f96dc2edbbf78b4eb7ac736", "source_size": 12111, "target_path": "corpus/data/public/adrian-amoddio-wildlife-detection-camera-system/aluminium-flange-v2.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-ahmedgito-cnc-analysis",
+      "repository": "Ahmedgito/CNC_Analysis",
+      "commit": "b40ba269dd88feb60683b4800bc9db061afc55f2",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "a3442604c143f186dbd77e3fc8fc8ac09dc6908a",
+        "source_size": 1095,
+        "target_path": "corpus/licenses/ahmedgito-cnc-analysis-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-ahmedgito-cnc-analysis-pivot-support", "kind": "file", "source_path": "docs/real_world/9008_pivot_support_bracket/Pivot Support.sat", "source_blob_sha1": "e74681207942f5ca22e3bf12002ba086041086ae", "source_size": 36027, "target_path": "corpus/data/public/ahmedgito-cnc-analysis/pivot-support.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-ansys-pymapdl",
+      "repository": "ansys/pymapdl",
+      "commit": "c53e157c919f9a1eac63b4d4e7d1c59c199db1b8",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "e5572d62b37cb9dff25cc8f861cf3876425457c7",
+        "source_size": 1115,
+        "target_path": "corpus/licenses/ansys-pymapdl-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-ansys-pymapdl-cubewithhole", "kind": "file", "source_path": "tests/test_files/CAD_formats/CubeWithHole.sat", "source_blob_sha1": "3303774402676b5322238c37a313dca1c3c5d6c1", "source_size": 12273, "target_path": "corpus/data/public/ansys-pymapdl/cubewithhole.sat", "dialect": "native_sat", "expected_save_version": 2700}
+      ]
+    },
+    {
+      "id": "public-asm-fau-haptic-feedback-armband",
+      "repository": "ASM-FAU/Haptic-Feedback-Armband",
+      "commit": "d6c09b33e8a8faa93fea0990995ec09bfb43c036",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "b85cf718f1507afc063de9251aa19726c56c01c5",
+        "source_size": 1064,
+        "target_path": "corpus/licenses/asm-fau-haptic-feedback-armband-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-asm-fau-haptic-feedback-armband-force-transmitter", "kind": "file", "source_path": "CAD/Force_Transmitter.sat", "source_blob_sha1": "0373b6dbef51b74f1807d1bd28ec8d20e06edfa7", "source_size": 11979, "target_path": "corpus/data/public/asm-fau-haptic-feedback-armband/force-transmitter.sat", "dialect": "native_sat", "expected_save_version": 700},
+        {"id": "public-asm-fau-haptic-feedback-armband-fsr-support", "kind": "file", "source_path": "CAD/FSR_Support.sat", "source_blob_sha1": "aec5b2c414b266d2e226fbe49ab807ca818563d0", "source_size": 19478, "target_path": "corpus/data/public/asm-fau-haptic-feedback-armband/fsr-support.sat", "dialect": "native_sat", "expected_save_version": 700},
+        {"id": "public-asm-fau-haptic-feedback-armband-sub-cover", "kind": "file", "source_path": "CAD/Sub_Cover.sat", "source_blob_sha1": "a0765df2d445177fc7ceb1be5aafa29fef84fcd5", "source_size": 37038, "target_path": "corpus/data/public/asm-fau-haptic-feedback-armband/sub-cover.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-dimven-springnodes",
+      "repository": "dimven/SpringNodes",
+      "commit": "b3ce8c28c0f1badc6e81e1277a8a01e57d6ad817",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "e24739859fd0f297098ea894c188eb8408a0e7e6",
+        "source_size": 1082,
+        "target_path": "corpus/licenses/dimven-springnodes-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-dimven-springnodes-test-sat", "kind": "file", "source_path": "_tests/Revit/test.SAT.sat", "source_blob_sha1": "891891d0525448d7d879803583e6b1b773990fe0", "source_size": 4684, "target_path": "corpus/data/public/dimven-springnodes/test-sat.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-ding-zhenke-tpc",
+      "repository": "Ding-zhenke/TPC",
+      "commit": "51e4a63d302f0deea58d2a2df349892087dbdfe7",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "233b23450bff215d5bf09d4c17ac9014c2ae0d42",
+        "source_size": 1067,
+        "target_path": "corpus/licenses/ding-zhenke-tpc-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-ding-zhenke-tpc-local-hole-all", "kind": "file", "source_path": "assets/sat/local_hole_all.sat", "source_blob_sha1": "3fe3644d30f241b9d5987c957f08964dc8587b19", "source_size": 11454, "target_path": "corpus/data/public/ding-zhenke-tpc/local-hole-all.sat", "dialect": "native_sat", "expected_save_version": 1900}
+      ]
+    },
+    {
+      "id": "public-dprg-robie-big-robot",
+      "repository": "dprg/Robie-Big-Robot",
+      "commit": "92d4c7683d38fb4e5f285d16c9773731059cd6ba",
+      "license": {
+        "spdx": "Apache-2.0",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+        "source_size": 11357,
+        "target_path": "corpus/licenses/dprg-robie-big-robot-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-dprg-robie-big-robot-hiprough", "kind": "file", "source_path": "mechanical/cad_files/Old DPRG SW Robot/HipRough.SAT", "source_blob_sha1": "6319737cfdf6b6edb26dd149f9ab347c123a7be0", "source_size": 53773, "target_path": "corpus/data/public/dprg-robie-big-robot/hiprough.sat", "dialect": "native_sat", "expected_save_version": 600},
+        {"id": "public-dprg-robie-big-robot-logobezel-frame", "kind": "file", "source_path": "mechanical/cad_files/Torso/LogoBezel_FRAME.SAT", "source_blob_sha1": "87ea514bdb3419b36427420d6dcc8eb8bd9afe3a", "source_size": 25026, "target_path": "corpus/data/public/dprg-robie-big-robot/logobezel-frame.sat", "dialect": "native_sat", "expected_save_version": 600}
+      ]
+    },
+    {
+      "id": "public-dynamods-dynamo",
+      "repository": "DynamoDS/Dynamo",
+      "commit": "e06b57488bffdd242b75f9b775cf4a8f044a1ecf",
+      "license": {
+        "spdx": "Apache-2.0",
+        "source_path": "LICENSE.txt",
+        "source_blob_sha1": "8dcadd1b4b261718024ab402d2b29b8818c3815d",
+        "source_size": 11348,
+        "target_path": "corpus/licenses/dynamods-dynamo-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-dynamods-dynamo-20200910-selection", "kind": "file", "source_path": "test/core/visualization/imageComparison/20200910 selection.sat", "source_blob_sha1": "f3982b29f7c9ca166b85cbe7eb4a27b63db5956a", "source_size": 4723, "target_path": "corpus/data/public/dynamods-dynamo/20200910-selection.sat", "dialect": "native_sat", "expected_save_version": 400},
+        {"id": "public-dynamods-dynamo-curvestointersect", "kind": "file", "source_path": "test/core/WorkflowTestFiles/GeometryDefects/GeometryDoesIntersect/CurvesToIntersect.sat", "source_blob_sha1": "9ccef401b9bfe54541daa58fb7d4ccf31ec2ae66", "source_size": 27314, "target_path": "corpus/data/public/dynamods-dynamo/curvestointersect.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-edanko-dxf",
+      "repository": "edanko/dxf",
+      "commit": "d0af7d38f9a5c56ce29112d31f768e743fb64ecb",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "85508329eb92f9396f8af076ee9aaec6b235638c",
+        "source_size": 1090,
+        "target_path": "corpus/licenses/edanko-dxf-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-edanko-dxf-acis-cube", "kind": "file", "source_path": "testdata/acis_cube.sat", "source_blob_sha1": "7859d73e4d341fe585cc8d6cdf2b7df14d70b1c7", "source_size": 4036, "target_path": "corpus/data/public/edanko-dxf/acis-cube.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-foniksfox-hyperloop-tc-proyectoa",
+      "repository": "FoniksFox/Hyperloop_TC_ProyectoA",
+      "commit": "738b513d7bf83457b85ca17bee580fbb3a510a20",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "8697e37a3628051c204d1048da2ec46c5b241392",
+        "source_size": 1080,
+        "target_path": "corpus/licenses/foniksfox-hyperloop-tc-proyectoa-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-foniksfox-hyperloop-tc-proyectoa-modelo3d-paramechanics", "kind": "file", "source_path": "Mechanics/Modelo3D-paramechanics.sat", "source_blob_sha1": "3cb9871fab3ae5426787b69a2e66140c27153750", "source_size": 79313, "target_path": "corpus/data/public/foniksfox-hyperloop-tc-proyectoa/modelo3d-paramechanics.sat", "dialect": "native_sat", "expected_save_version": 2800}
+      ]
+    },
+    {
+      "id": "public-jeremytammik-tbc",
+      "repository": "jeremytammik/tbc",
+      "commit": "58a944c168a49dfd7878445a75d3127c6ada1b8a",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "d8532074b08470a7c6081da4efc75d5fdfd7e435",
+        "source_size": 1085,
+        "target_path": "corpus/licenses/jeremytammik-tbc-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-jeremytammik-tbc-solidfile", "kind": "file", "source_path": "a/zip/SolidFile.sat", "source_blob_sha1": "313cc8306a6174ee016d3784dea396f7c3cebdb7", "source_size": 77201, "target_path": "corpus/data/public/jeremytammik-tbc/solidfile.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-knutam-abaqusrolloversimulation",
+      "repository": "KnutAM/AbaqusRolloverSimulation",
+      "commit": "ff00ecc3c4c1a588d4310ecc2336be0c06282bc0",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "6149f0a4e61e6d84f675ef508e2cb3076f4895ae",
+        "source_size": 1075,
+        "target_path": "corpus/licenses/knutam-abaqusrolloversimulation-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-knutam-abaqusrolloversimulation-bv50-half", "kind": "file", "source_path": "data/rail_profiles/BV50_half.sat", "source_blob_sha1": "784f4c95d611aa75727db7ab6edcc6d646b85a23", "source_size": 13948, "target_path": "corpus/data/public/knutam-abaqusrolloversimulation/bv50-half.sat", "dialect": "native_sat", "expected_save_version": 2000}
+      ]
+    },
+    {
+      "id": "public-leomrocha-3d-cad-modeling",
+      "repository": "leomrocha/3d-cad-modeling",
+      "commit": "811c14ecb10347fabc67739bd8de1b5aa51b3a73",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "c631b4ecb848427b88d718578df4557b979757dc",
+        "source_size": 1060,
+        "target_path": "corpus/licenses/leomrocha-3d-cad-modeling-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-leomrocha-3d-cad-modeling-before-save", "kind": "file", "source_path": "tests/fixtures/sat-sab-persistence/before-save.sat", "source_blob_sha1": "d0a9e3d66037d532916d1d8a302d81057a9bcc43", "source_size": 8064, "target_path": "corpus/data/public/leomrocha-3d-cad-modeling/before-save.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-lkraider-vwx-rosetta",
+      "repository": "lkraider/vwx-rosetta",
+      "commit": "2ed31f0ec838c689a0c6832294eaedc7c799870a",
+      "license": {
+        "spdx": "Apache-2.0",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "source_size": 11358,
+        "target_path": "corpus/licenses/lkraider-vwx-rosetta-LICENSE"
+      },
+      "attribution": {
+        "source_path": "NOTICE",
+        "source_blob_sha1": "0918dfe2579649e41c9ee12ce928db9372b1d602",
+        "source_size": 1054,
+        "target_path": "corpus/licenses/lkraider-vwx-rosetta-NOTICE"
+      },
+      "artifacts": [
+        {"id": "public-lkraider-vwx-rosetta-building-column-free", "kind": "file", "source_path": "files/building.column.free/building.column.free.sat", "source_blob_sha1": "f21d41bc1da6416165a301cd894cfc0526f780a7", "source_size": 35611, "target_path": "corpus/data/public/lkraider-vwx-rosetta/building-column-free.sat", "dialect": "native_sat", "expected_save_version": 500},
+        {"id": "public-lkraider-vwx-rosetta-ix-spatial-ac39b9ac7ebb", "kind": "file", "source_path": "files/ix.spatial.ac39b9ac7ebb/ix.spatial.ac39b9ac7ebb.sat", "source_blob_sha1": "326b3221f39a09130bdbb68669d52694ecf6eed3", "source_size": 14522, "target_path": "corpus/data/public/lkraider-vwx-rosetta/ix-spatial-ac39b9ac7ebb.sat", "dialect": "native_sat", "expected_save_version": 500},
+        {"id": "public-lkraider-vwx-rosetta-solid-shell-dome", "kind": "file", "source_path": "files/solid.shell.dome/solid.shell.dome.sat", "source_blob_sha1": "4ba60ddbd5d5bc0b153260db64b58cf63db68a83", "source_size": 20439, "target_path": "corpus/data/public/lkraider-vwx-rosetta/solid-shell-dome.sat", "dialect": "native_sat", "expected_save_version": 500},
+        {"id": "public-lkraider-vwx-rosetta-solid-sphere-offset", "kind": "file", "source_path": "files/solid.sphere.offset/solid.sphere.offset.sat", "source_blob_sha1": "71b90711f4f1ae13efb36749b2eb801de3825871", "source_size": 3261, "target_path": "corpus/data/public/lkraider-vwx-rosetta/solid-sphere-offset.sat", "dialect": "native_sat", "expected_save_version": 500},
+        {"id": "public-lkraider-vwx-rosetta-spatial-mxtrd-asym", "kind": "file", "source_path": "files/spatial.mxtrd.asym/spatial.mxtrd.asym.sat", "source_blob_sha1": "fd32b2733516eb22944ab28eed5d2a54f71556e6", "source_size": 32202, "target_path": "corpus/data/public/lkraider-vwx-rosetta/spatial-mxtrd-asym.sat", "dialect": "native_sat", "expected_save_version": 500}
+      ]
+    },
+    {
+      "id": "public-opendesk-opendesk-on-demand",
+      "repository": "opendesk/opendesk-on-demand",
+      "commit": "73e6bbf91b2e92bb8ef974dc2e07a1049ccadeec",
+      "license": {
+        "spdx": "Unlicense",
+        "source_path": "UNLICENSE",
+        "source_blob_sha1": "cf1ab25da0349f84a3fdd40032f0ce99db813b8b",
+        "source_size": 1210,
+        "target_path": "corpus/licenses/opendesk-opendesk-on-demand-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-opendesk-opendesk-on-demand-box-v1", "kind": "file", "source_path": "docs/fusion_files/box v1.smt", "source_blob_sha1": "1d84b7df8b08144f2e1218c163072f3ba3e41749", "source_size": 4716, "target_path": "corpus/data/public/opendesk-opendesk-on-demand/box-v1.smt", "dialect": "asm_sat", "expected_save_version": 22200},
+        {"id": "public-opendesk-opendesk-on-demand-box-v1100", "kind": "file", "source_path": "docs/fusion_files/box v1100.sat", "source_blob_sha1": "478f0bfa23105fd7474eacc8b51a835e19f169ca", "source_size": 4741, "target_path": "corpus/data/public/opendesk-opendesk-on-demand/box-v1100.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-tryunicad-kit",
+      "repository": "TryUniCAD/Kit",
+      "commit": "218701b09e38ac8832d59273a0183dc17b3a5c55",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "fdf8a149f9d27d0457deb24b6e8de1f6d6528e19",
+        "source_size": 1108,
+        "target_path": "corpus/licenses/tryunicad-kit-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-tryunicad-kit-kit-production-cuboid", "kind": "file", "source_path": "re/Fusion/LocalOracle/Brep/kit_production_cuboid.smt", "source_blob_sha1": "67f7abdb7748fa918daa37e7b8ec81ed28d0585c", "source_size": 4131, "target_path": "corpus/data/public/tryunicad-kit/kit-production-cuboid.smt", "dialect": "asm_sat", "expected_save_version": 23200},
+        {"id": "public-tryunicad-kit-kit-production-cylinder", "kind": "file", "source_path": "re/Fusion/LocalOracle/Brep/kit_production_cylinder.smt", "source_blob_sha1": "4e34e27491cea29ed75617bc6ae5602104fba741", "source_size": 1374, "target_path": "corpus/data/public/tryunicad-kit/kit-production-cylinder.smt", "dialect": "asm_sat", "expected_save_version": 23200},
+        {"id": "public-tryunicad-kit-native-cuboid-12-18-24", "kind": "file", "source_path": "re/Fusion/LocalOracle/Brep/native_cuboid_12_18_24.smt", "source_blob_sha1": "5ac70ab5259a9e3475fd5f988beb3a97653ea92d", "source_size": 5976, "target_path": "corpus/data/public/tryunicad-kit/native-cuboid-12-18-24.smt", "dialect": "asm_sat", "expected_save_version": 23200}
+      ]
+    },
+    {
+      "id": "public-vervaekelab-ahv-cells",
+      "repository": "VervaekeLab/AHV-cells",
+      "commit": "7477c2a35d023ffe497735fa24a65f12c3772ca9",
+      "license": {
+        "spdx": "MIT",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "1f482b88397d499dca2fc6ac75f459d13f925fec",
+        "source_size": 1075,
+        "target_path": "corpus/licenses/vervaekelab-ahv-cells-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-vervaekelab-ahv-cells-workshop-bracketadapteradapter", "kind": "file", "source_path": "3D_Models/MouseCarousel/Parts - PupilTracker/Workshop-BracketAdapterAdapter.sat", "source_blob_sha1": "526d29422cfd2c01a379f349fde771b0e77688a9", "source_size": 18344, "target_path": "corpus/data/public/vervaekelab-ahv-cells/workshop-bracketadapteradapter.sat", "dialect": "native_sat", "expected_save_version": 700}
+      ]
+    },
+    {
+      "id": "public-yechong316-propellant",
+      "repository": "yechong316/propellant",
+      "commit": "41223679acf47f25dddda8aad8b7f5e0687abb49",
+      "license": {
+        "spdx": "Apache-2.0",
+        "source_path": "LICENSE",
+        "source_blob_sha1": "e7583401abc28b2717dfeb9d01b55c8aab08e9f0",
+        "source_size": 11470,
+        "target_path": "corpus/licenses/yechong316-propellant-LICENSE"
+      },
+      "artifacts": [
+        {"id": "public-yechong316-propellant-composite", "kind": "file", "source_path": "propellent_06_CAD/composite.sat", "source_blob_sha1": "c7cb6164ec0ef19fe734b0db41bf70debf97f460", "source_size": 34969, "target_path": "corpus/data/public/yechong316-propellant/composite.sat", "dialect": "native_sat", "expected_save_version": 2000}
+      ]
     }
   ]
 }

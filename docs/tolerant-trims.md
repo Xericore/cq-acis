@@ -149,17 +149,28 @@ remain unverified.
 ## Tolerant topology outside the qualified view (unreleased)
 
 `NativeModel.tolerant_boundary(ref)` reads the record layout of
-`tvertex-vertex`, `tedge-edge` and `tcoedge-coedge` observed on ASM save
-versions 22400 to 23200. `tolerant_topology` remains the qualified ASM 22700 /
-embedded 22601 view and is tried first; the converter falls back to the layout
-only when that view does not apply. The layout admits:
+`tvertex-vertex`, `tedge-edge` and `tcoedge-coedge`. `tolerant_topology`
+remains the qualified ASM 22700 / embedded 22601 view of the binary form and
+is tried first; the converter falls back to the layout only when that view
+does not apply. From ASM 21800 on the layout admits:
 
 - a vertex flag of 0 to 2 and three scalars that are each -1 or non-negative;
 - an edge whose embedded version lies between 20000 and the save version of
   its container;
-- a coedge that references a separate curve record, that carries an inline
-  curve without a qualified view, and that ends with an extension of 0 to 3.
-  ASM 22400 has no trailing field on the three records.
+- a coedge that references a separate curve record and that carries an inline
+  curve without a qualified view;
+- from 22500 on, a change counter at the end of each of the three records:
+  any non-negative integer, kept in `TolerantCoedge.extension` for a coedge
+  and not interpreted. ASM 21800 to 22400 have no such field.
+
+Since 0.4.8 the layouts of the other save formats are read as well, in text
+and binary models: formats 500 to 700, ACIS 11 and later and ASM 20800 to
+21700 store one tolerance on a vertex and on an edge and two parameters on a
+coedge. The vertex tolerance is returned as the last of the three scalars with
+the other two unset, and the embedded version of such an edge is 0. The table
+is in [SAT/SMT text support](sat-support.md#tolerant-topology). Before 0.4.8
+only ASM 22400 to 23200 were read, the counter of a vertex and an edge had to
+be 0, and the one of a coedge 0 to 3.
 
 It returns `None` for another entity or save version and raises
 `AcisModelError` for another layout. An inline curve without a view is stepped

@@ -9,6 +9,7 @@ Start with the [English README](../README.md) or
 | [Usage](usage.md) | Parse, convert, handle errors, export, and inspect shapes |
 | [Shared model API](model-api.md) / [日本語](model-api.ja.md) | External decoders, metadata, references, raw data, and native models |
 | [Geometry support](geometry-support.md) | Supported geometry and conversion limitations |
+| [SAT/SMT text support](sat-support.md) | Save formats, record layouts, splines, tolerant records, and diagnostics of the text form |
 | [SAB/ASM support](sab-support.md) | Binary profiles, parser limits, and opaque history |
 | [Tolerant trims](tolerant-trims.md) / [日本語](tolerant-trims.ja.md) | Tolerant boundaries, finite UV domains, and pcurve views |
 

@@ -4,9 +4,11 @@ Install `cq-acis` as described in the [README](../README.md#installation).
 
 ## Parse and convert
 
-`parse_sat_model(data)` accepts SAT text or bytes and returns a `SatModel`.
-`parse_sab_model(data, source_id=...)` accepts binary bytes and returns an
-`AcisModel`. Both models expose `bodies()`, `resolve()`, metadata, and entities.
+`parse_sat_model(data)` accepts SAT or SMT text, as bytes or `str`, and returns
+a `SatModel`. `parse_sab_model(data, source_id=...)` accepts binary bytes and
+returns an `AcisModel`. Both models expose `bodies()`, `resolve()`, metadata,
+diagnostics, and entities. The save formats of the text form are listed in
+[SAT/SMT text support](sat-support.md).
 
 ```python
 from pathlib import Path
@@ -49,8 +51,11 @@ for shape in convert_model_occt(model):
 ## Errors and diagnostics
 
 Unsupported records are retained as `RawEntity`. A successful parse is not a
-guarantee that the model can form a complete shape. Inspect
-`AcisModel.diagnostics` and retained raw records when assessing completeness.
+guarantee that the model can form a complete shape. Inspect the `diagnostics`
+of the model and retained raw records when assessing completeness. A text
+model reports, for example, a save format that was not read from a file before
+(`version.unverified`) and a header without a length unit (`units.unset`); see
+the [list](sat-support.md#diagnostics).
 
 ```python
 from cq_acis import CadQueryConversionError, convert_model

@@ -59,6 +59,36 @@ class TestSab(unittest.TestCase):
             for v in (bounds.xlen, bounds.ylen, bounds.zlen):
                 self.assertAlmostEqual(v, 777, places=7)
 
+    def test_header_facts_that_are_reported_instead_of_refused(self):
+        path = ROOT / 'corpus/data/ezdxf/cube_asm_sab_22300.sab'
+        data = path.read_bytes()
+        codes = lambda model: [d.code for d in model.diagnostics]
+        plain = parse_sab_model(data)
+        self.assertEqual(plain.metadata.units_mm, 1.0)
+        self.assertEqual(codes(plain).count('version.unverified') + codes(plain).count('units.unset'), 0)
+
+        # A save version of the band that was not read from a file before.
+        marked = parse_sab_model(data[:15] + (22100).to_bytes(4, 'little') + data[19:])
+        self.assertEqual(codes(marked)[0], 'version.unverified')
+        self.assertIn('22100', marked.diagnostics[0].message)
+        self.assertEqual(len(marked.bodies()), 1)
+
+        # A unit of -1 is no unit; lengths are then read as stored.
+        import struct
+        scale = data.index(struct.pack('<d', 1.0))
+        unset = parse_sab_model(data[:scale] + struct.pack('<d', -1.0) + data[scale + 8:])
+        self.assertIsNone(unset.metadata.units_mm)
+        self.assertIn('units.unset', codes(unset))
+        self.assertAlmostEqual(to_cadquery(unset).val().Volume(), 777**3, places=4)
+
+        # A product name in another code page keeps its bytes one to one.
+        product = plain.metadata.product_id.encode('ascii')
+        start = data.index(product)
+        renamed = parse_sab_model(data[:start] + b'\x93\xfa' + data[start + 2:])
+        self.assertEqual(renamed.metadata.product_id, '\x93\xfa' + plain.metadata.product_id[2:])
+        self.assertIn('sab.string_not_utf8', codes(renamed))
+        self.assertEqual(len(renamed.bodies()), 1)
+
     def test_binary_boundary_errors_are_python_exceptions(self):
         with self.assertRaisesRegex(ValueError, 'signature'):
             parse_sab_model(b'not a SAB')

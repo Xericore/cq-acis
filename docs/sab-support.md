@@ -6,19 +6,29 @@ shape conversion; see [usage](usage.md).
 
 ## Accepted profiles
 
-| Container | Accepted save versions | Coverage limitation |
-| --- | --- | --- |
-| ACIS BinaryFile, 4-byte words | 20800, 21200, 21500, 21800 | The data of solids, regions and surfaces in AutoCAD drawings; see [below](#data-of-drawing-entities) |
-| ASM BinaryFile4 | 22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200 | Version acceptance does not imply support for all geometry layouts |
-| ASM BinaryFile8 | Same ASM versions as above | Synthetic framing coverage only; no native eight-byte fixture validated |
+| Container | Save versions that are read | Read from files | Coverage limitation |
+| --- | --- | --- | --- |
+| ACIS BinaryFile, 4-byte words | 400 to 1099 | 400, 700 | The formats of ACIS 4.0 and 7.0: no `asmheader` record, and no entity id or pattern before 700 |
+| ACIS BinaryFile, 4-byte words | 20800 to 21999 | 20800, 21200, 21500, 21800 | The data of solids, regions and surfaces in AutoCAD drawings; see [below](#data-of-drawing-entities) |
+| ASM BinaryFile4 | 22000 to 29999 | 22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200 | Version acceptance does not imply support for all geometry layouts |
+| ASM BinaryFile8 | Same ASM versions as above | 23200 | Synthetic framing coverage only; no native eight-byte fixture is part of the tests |
 
-These are exact save-format numbers, not Inventor product release ranges.
+These are save-format numbers, not Inventor product release ranges.
 Every input must also satisfy the supported record grammar and reference
-requirements. Other signatures or save versions raise `ValueError`.
-The ASM numbers run in steps of 100, but a number is accepted only after a file
-with it has been read: 22100 is refused. The list is
-`acis_core::sab::ASM_SAVE_VERSIONS`; 22200, 22500, 22800 and 23000 were added
-in 0.4.3, and 22400 (written by Autodesk Fusion) after it.
+requirements. Other signatures, and save versions outside these bands, raise
+`ValueError`; the binary form of ACIS 11 and later (1100 to 9999) is not read.
+
+Since 0.4.8 a number inside a band that was not read from a file before is
+read with the layouts of its band, and the model carries a
+`version.unverified` diagnostic that names it. Before, such a number was
+refused. The lists are `acis_core::sab::SAB_SAVE_VERSIONS` and
+`acis_core::sab::ASM_SAVE_VERSIONS`. The record layouts and the table of save
+formats are shared with the [text reader](sat-support.md).
+
+A header whose length unit is `-1` declares none. Since 0.4.8
+`AcisMetadata.units_mm` is then `None` and the model carries a `units.unset`
+diagnostic, as for text; before, the number was kept as the unit and every
+body was refused for it.
 
 Typed records include body, lump, shell, face, loop, coedge, edge, vertex,
 point, straight, ellipse, plane, cone/cylinder, sphere, torus, and transform.
@@ -42,14 +52,13 @@ data in the save version of the drawing format:
 | 2010 | 21500 | binary | text |
 | 2013 and later | 21800, 22300 | binary | binary |
 
-The versions of the `ACIS BinaryFile` container are
-`acis_core::sab::SAB_SAVE_VERSIONS`; 21200 and 21500 were added in 0.4.7. Two records
-differ between these versions: a `vertex` has a flag in front of its point from
-21200 on, and a `coedge` has a selector in front of its pcurve from 21800 on.
+21200 and 21500 were added in 0.4.7. Two records differ between these
+versions: a `vertex` has a flag in front of its point from 21200 on, and a
+`coedge` has a selector in front of its pcurve from 21800 on.
 `parse_sat_model` reads the same fields in the text form, so the text of a
 DXF entity of the 2007 and 2010 formats is decoded as well. Other applications
-can store other versions in a drawing; a version outside the accepted profiles
-is refused.
+can store other versions in a drawing, including the binary form of ACIS 4.0
+and 7.0; a version outside the bands above is refused.
 
 This package reads the data only. Taking it out of a drawing, which includes
 undoing the character substitution of the text in a DXF file, is left to a
@@ -58,15 +67,20 @@ volume; see [faces of a body that is not a solid](usage.md#faces-of-a-body-that-
 
 ## String values
 
-Record and subtype identifiers and the header strings must be UTF-8. A string
-value inside a record is written in the code page of the machine that saved the
-file, so a note or a name typed in Japanese, for example, is not UTF-8. Since
-0.4.3 such a value no longer rejects the file. It is kept as the bytes of its
-whole token (tag, length and text) in `RawEntity.values`, where a decoded string
-would be, and the model carries one `sab.string_not_utf8` diagnostic with the
-number of such values. No encoding is guessed, and a value kept this way is
-never read as one of the format's own keywords. The record's `raw_data` is
-unchanged. The size limit for strings applies to these values as well.
+Record and subtype identifiers must be UTF-8. A string value inside a record
+is written in the code page of the machine that saved the file, so a note or
+a name typed in Japanese, for example, is not UTF-8. Since 0.4.3 such a value
+no longer rejects the file. It is kept as the bytes of its whole token (tag,
+length and text) in `RawEntity.values`, where a decoded string would be, and
+the model carries one `sab.string_not_utf8` diagnostic with the number of such
+values. No encoding is guessed, and a value kept this way is never read as one
+of the format's own keywords. The record's `raw_data` is unchanged. The size
+limit for strings applies to these values as well.
+
+The three header strings (product, modeler and date) are written the same
+way. Since 0.4.8 a header string that is not UTF-8 no longer rejects the
+file: its bytes are kept one to one, as the characters of Latin-1, in the
+metadata, and it is counted in the same diagnostic.
 
 ## Source data and history
 

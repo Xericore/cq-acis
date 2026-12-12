@@ -117,8 +117,8 @@ class TestNativeModel(unittest.TestCase):
                     self.assertIs(type(before), type(after))
                     kinds.add(type(after).__name__)
                 count += len(model)
-        self.assertEqual(count, 62530)
-        self.assertEqual(len(kinds), 15)  # 14 decoded types and RawEntity.
+        self.assertEqual(count, 72272)
+        self.assertEqual(len(kinds), 17)  # 16 decoded types and RawEntity.
 
 
 @unittest.skipUnless(importlib.util.find_spec("cadquery"), "CadQuery is not installed")

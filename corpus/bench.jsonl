@@ -1,0 +1,56 @@
+{"bodies": 1, "container": "sab", "diagnostics": ["sab.raw_entities"], "id": "ezdxf-cube-asm-sab-21800", "read": true, "save_version": 21800, "solids": 1, "volume_mm3": 469097433.0}
+{"bodies": 1, "container": "asm_sab", "diagnostics": ["sab.raw_entities"], "id": "ezdxf-cube-asm-sab-22300", "read": true, "save_version": 22300, "solids": 1, "volume_mm3": 469097433.0}
+{"bodies": 1, "container": "sat", "id": "ezdxf-cube-sat-400", "read": true, "save_version": 400, "solids": 1, "volume_mm3": 469097433.0}
+{"bodies": 1, "container": "sat", "id": "ezdxf-cube-sat-700", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 469097433.0}
+{"bodies": 1, "container": "sat", "id": "ezdxf-prism-sat-700", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 20.4933892}
+{"bodies": 2, "container": "sat", "id": "nist-arm_blnk-features", "read": true, "save_version": 600, "solids": 2, "volume_mm3": 48.342}
+{"bodies": 1, "container": "sat", "id": "nist-arm_blnk-healed", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 24.171}
+{"bodies": 2, "container": "sat", "id": "nist-arm_blnk-healed-features", "read": true, "save_version": 700, "solids": 2, "volume_mm3": 48.342}
+{"bodies": 1, "container": "sat", "id": "nist-arm_blnk-raw", "read": true, "save_version": 105, "solids": 1, "volume_mm3": 24.171}
+{"bodies": 2, "container": "sat", "id": "nist-armblnk-features", "read": true, "save_version": 600, "solids": 2, "volume_mm3": 48.342}
+{"bodies": 1, "container": "sat", "id": "nist-armblnk-healed", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 24.171}
+{"bodies": 2, "container": "sat", "id": "nist-armblnk-healed-features", "read": true, "save_version": 700, "solids": 2, "volume_mm3": 48.342}
+{"bodies": 1, "container": "sat", "id": "nist-armblnk-raw", "read": true, "save_version": 105, "solids": 1, "volume_mm3": 24.171}
+{"bodies": 27, "container": "sat", "id": "nist-boeing_part-features", "read": true, "save_version": 600, "solids": 27, "volume_mm3": 2860.0811}
+{"bodies": 1, "container": "sat", "id": "nist-boeing_part-healed", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 217.014763}
+{"bodies": 29, "container": "sat", "id": "nist-boeing_part-healed-features", "read": true, "save_version": 700, "solids": 29, "volume_mm3": 2879.60938}
+{"bodies": 1, "container": "sat", "id": "nist-boeing_part-raw", "read": true, "save_version": 105, "solids": 1, "volume_mm3": 217.014763}
+{"bodies": 21, "container": "sat", "id": "nist-new_demo_us-features", "read": true, "save_version": 600, "solids": 21, "volume_mm3": 23.9914633}
+{"bodies": 1, "container": "sat", "id": "nist-new_demo_us-healed", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 9.37571406}
+{"bodies": 25, "container": "sat", "id": "nist-new_demo_us-healed-features", "read": true, "save_version": 700, "solids": 25, "volume_mm3": 24.0}
+{"bodies": 1, "container": "sat", "id": "nist-new_demo_us-raw", "read": true, "save_version": 105, "solids": 1, "volume_mm3": 9.37571406}
+{"bodies": 1, "container": "sat", "id": "nist-simple_boeing_part-features", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 251.348978}
+{"bodies": 1, "container": "sat", "id": "nist-simple_boeing_part-healed", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 251.348978}
+{"bodies": 23, "container": "sat", "id": "nist-simple_boeing_part-healed-features", "read": true, "save_version": 700, "solids": 23, "volume_mm3": 2880.0}
+{"bodies": 1, "container": "sat", "id": "nist-simple_boeing_part-raw", "read": true, "save_version": 105, "solids": 1, "volume_mm3": 251.348978}
+{"bodies": 5, "container": "sat", "id": "public-adafruit-adafruit-cad-parts-335-mosfet-n-channel", "read": true, "save_version": 22400, "solids": 5, "volume_mm3": 460.433093}
+{"bodies": 3, "container": "sat", "failures": {"geometry.curve_unsupported": 1}, "id": "public-adafruit-adafruit-cad-parts-3429-mini-arcade-button", "read": true, "save_version": 22400, "solids": 2, "volume_mm3": 2224.0278}
+{"bodies": 1, "container": "sat", "id": "public-adrian-amoddio-wildlife-detection-camera-system-aluminium-flange-v2", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 18757.3502}
+{"bodies": 1, "container": "sat", "id": "public-ahmedgito-cnc-analysis-pivot-support", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 227436.38}
+{"bodies": 1, "container": "sat", "id": "public-ansys-pymapdl-cubewithhole", "read": true, "save_version": 2700, "solids": 1, "volume_mm3": 60858.4073}
+{"bodies": 1, "container": "sat", "id": "public-asm-fau-haptic-feedback-armband-force-transmitter", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 1081.49334}
+{"bodies": 1, "container": "sat", "id": "public-asm-fau-haptic-feedback-armband-fsr-support", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 1478.5523}
+{"bodies": 1, "container": "sat", "id": "public-asm-fau-haptic-feedback-armband-sub-cover", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 3018.60255}
+{"bodies": 1, "container": "sat", "id": "public-dimven-springnodes-test-sat", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 2000000000.0}
+{"bodies": 1, "container": "sat", "id": "public-ding-zhenke-tpc-local-hole-all", "read": true, "save_version": 1900, "solids": 1, "volume_mm3": 15.4403519}
+{"bodies": 1, "container": "sat", "failures": {"geometry.pcurve_mismatch": 1}, "id": "public-dprg-robie-big-robot-hiprough", "read": true, "save_version": 600, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 1, "container": "sat", "id": "public-dprg-robie-big-robot-logobezel-frame", "read": true, "save_version": 600, "solids": 1, "volume_mm3": 15723.9012}
+{"bodies": 3, "container": "sat", "failures": {"geometry.sewing_no_shell": 3}, "id": "public-dynamods-dynamo-20200910-selection", "read": true, "save_version": 400, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 30, "container": "sat", "failures": {"geometry.conversion_failed": 30}, "id": "public-dynamods-dynamo-curvestointersect", "read": true, "save_version": 700, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 1, "container": "sat", "id": "public-edanko-dxf-acis-cube", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 8.0}
+{"bodies": 5, "container": "sat", "id": "public-foniksfox-hyperloop-tc-proyectoa-modelo3d-paramechanics", "read": true, "save_version": 2800, "solids": 5, "volume_mm3": 1979940.0}
+{"bodies": 3, "container": "sat", "failures": {"geometry.sewing_no_shell": 2, "geometry.tolerant_endpoint_mismatch": 1}, "id": "public-jeremytammik-tbc-solidfile", "read": true, "save_version": 700, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 1, "container": "sat", "failures": {"geometry.conversion_failed": 1}, "id": "public-knutam-abaqusrolloversimulation-bv50-half", "read": true, "save_version": 2000, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 1, "container": "sat", "id": "public-leomrocha-3d-cad-modeling-before-save", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 68.0}
+{"bodies": 3, "container": "sat", "id": "public-lkraider-vwx-rosetta-building-column-free", "read": true, "save_version": 500, "solids": 3, "volume_mm3": 799500000.0}
+{"bodies": 1, "container": "sat", "id": "public-lkraider-vwx-rosetta-ix-spatial-ac39b9ac7ebb", "read": true, "save_version": 500, "solids": 1, "volume_mm3": 3600.0}
+{"bodies": 1, "container": "sat", "id": "public-lkraider-vwx-rosetta-solid-shell-dome", "read": true, "save_version": 500, "solids": 1, "volume_mm3": 588.893312}
+{"bodies": 1, "container": "sat", "failures": {"geometry.sewing_no_shell": 1}, "id": "public-lkraider-vwx-rosetta-solid-sphere-offset", "read": true, "save_version": 500, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 10, "container": "sat", "failures": {"geometry.sewing_no_shell": 10}, "id": "public-lkraider-vwx-rosetta-spatial-mxtrd-asym", "read": true, "save_version": 500, "solids": 0, "volume_mm3": 0.0}
+{"bodies": 1, "container": "sat", "id": "public-opendesk-opendesk-on-demand-box-v1", "read": true, "save_version": 22200, "solids": 1, "volume_mm3": 500000.0}
+{"bodies": 1, "container": "sat", "id": "public-opendesk-opendesk-on-demand-box-v1100", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 1000000.0}
+{"bodies": 1, "container": "sat", "id": "public-tryunicad-kit-kit-production-cuboid", "read": true, "save_version": 23200, "solids": 1, "volume_mm3": 12121.0}
+{"bodies": 1, "container": "sat", "id": "public-tryunicad-kit-kit-production-cylinder", "read": true, "save_version": 23200, "solids": 1, "volume_mm3": 7775.44182}
+{"bodies": 1, "container": "sat", "id": "public-tryunicad-kit-native-cuboid-12-18-24", "read": true, "save_version": 23200, "solids": 1, "volume_mm3": 5184.0}
+{"bodies": 1, "container": "sat", "id": "public-vervaekelab-ahv-cells-workshop-bracketadapteradapter", "read": true, "save_version": 700, "solids": 1, "volume_mm3": 4596.56346}
+{"bodies": 1, "container": "sat", "failures": {"geometry.shell_open": 1}, "id": "public-yechong316-propellant-composite", "read": true, "save_version": 2000, "solids": 0, "volume_mm3": 0.0}

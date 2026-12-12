@@ -219,6 +219,17 @@ def fetch_corpus() -> list[dict[str, Any]]:
             license_info["source_size"],
         )
         atomic_write(ROOT / license_info["target_path"], license_data)
+        # A NOTICE file travels with the license of its source (Apache-2.0).
+        attribution = source.get("attribution")
+        if attribution is not None:
+            attribution_data = get_blob(
+                repository,
+                commit,
+                attribution["source_path"],
+                attribution["source_blob_sha1"],
+                attribution["source_size"],
+            )
+            atomic_write(ROOT / attribution["target_path"], attribution_data)
 
         for artifact in source["artifacts"]:
             source_data = get_blob(
@@ -286,6 +297,8 @@ def fetch_corpus() -> list[dict[str, Any]]:
                 },
                 "redistribution": "see_upstream_notice",
             }
+            if attribution is not None:
+                record["license"]["attribution"] = attribution["target_path"]
             if header:
                 record["header"] = header
                 record["contents"] = contents
@@ -341,18 +354,20 @@ def check_corpus() -> list[dict[str, Any]]:
             )
 
     for source in lock["sources"]:
-        license_info = source["license"]
-        path = ROOT / license_info["target_path"]
-        try:
-            data = path.read_bytes()
-        except OSError as error:
-            raise CorpusError(f"cannot read license notice {path}: {error}") from error
-        verify_upstream_blob(
-            data,
-            path=license_info["target_path"],
-            expected_sha1=license_info["source_blob_sha1"],
-            expected_size=license_info["source_size"],
-        )
+        for notice in (source["license"], source.get("attribution")):
+            if notice is None:
+                continue
+            path = ROOT / notice["target_path"]
+            try:
+                data = path.read_bytes()
+            except OSError as error:
+                raise CorpusError(f"cannot read license notice {path}: {error}") from error
+            verify_upstream_blob(
+                data,
+                path=notice["target_path"],
+                expected_sha1=notice["source_blob_sha1"],
+                expected_size=notice["source_size"],
+            )
 
     return manifest
 

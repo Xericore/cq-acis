@@ -340,6 +340,35 @@ pub fn diagnostic_to_python<'py>(
     )
 }
 
+/// The values of a record as a Python tuple.
+pub fn values_to_python<'py>(
+    py: Python<'py>,
+    values: &[AcisValue],
+) -> PyResult<Bound<'py, PyTuple>> {
+    PyTuple::new(
+        py,
+        values
+            .iter()
+            .map(|value| value_to_py(py, value))
+            .collect::<PyResult<Vec<_>>>()?,
+    )
+}
+/// A framed text record as `cq_acis.model.SatRecord`.
+pub fn sat_record_to_python<'py>(
+    py: Python<'py>,
+    value: &SatRecord,
+) -> PyResult<Bound<'py, PyAny>> {
+    record_to_py(py, value)
+}
+/// Read a `cq_acis.model.SatRecord`.
+pub fn sat_record_from_python(value: &Bound<'_, PyAny>) -> PyResult<SatRecord> {
+    sat_record(value)
+}
+/// A model reference as `cq_acis.model.EntityRef`.
+pub fn reference_to_python(py: Python<'_>, value: EntityRef) -> PyResult<Bound<'_, PyAny>> {
+    reference_to_py(py, value)
+}
+
 /// Convert a validated owned Rust model without SAT/JSON intermediates.
 pub fn model_to_python<'py>(py: Python<'py>, model: AcisModel) -> PyResult<Bound<'py, PyAny>> {
     model_ref_to_python(py, &model)

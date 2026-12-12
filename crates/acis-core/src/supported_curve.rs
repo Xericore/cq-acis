@@ -307,14 +307,7 @@ pub(crate) fn decode_with_model(
     table: &SubtypeTable,
     index: usize,
 ) -> Result<Option<SupportedCurve>, String> {
-    if model
-        .metadata()
-        .save_version
-        .as_ref()
-        .map(ToString::to_string)
-        .as_deref()
-        != Some("22700")
-    {
+    if !crate::dialect::is_qualified_binary(model) {
         return Ok(None);
     }
     let raw = model

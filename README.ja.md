@@ -11,16 +11,19 @@ English: [README.md](README.md)
 
 ## 機能
 
-- 旧形式・新形式の SAT ヘッダー、counted string、エンティティ参照の解析
-- SAT 保存形式 105、400、600、700 と、一部の SAB／Autodesk ShapeManager バイナリへの対応
+- テキストの SAT・SMT(ACIS 1.5〜7.0、ACIS 11 以降、Autodesk ShapeManager)の解析。
+  読み手は Rust で、保存形式の表はバイナリと共通です
+- 一部の SAB／Autodesk ShapeManager バイナリへの対応
 - 直線、円、楕円、平面、円筒、円錐、球、トーラスの限定変換と、
   明示 NURBS・一部のトレラント境界への実験的対応
-- 手続き的な ASM の曲線・曲面を、併せて保存された B-spline 近似で変換(fit 許容差つきの派生形状として記録)
+- テキスト・バイナリの記録に保存されたスプライン曲線・曲面の変換と、手続き的な曲線・曲面を
+  併せて保存された B-spline 近似で変換(fit 許容差つきの派生形状として記録)
 - ソリッドにならないボディ(図面のリージョンやサーフェスなど)の面を、縫い合わせずに取得
 - トポロジー、メタデータ、診断、未対応レコードの元データの取得
 - 外部デコーダを CadQuery 変換に接続する共有モデル API
 
-対応条件は[形状の対応範囲と制限](docs/geometry-support.md)と
+対応条件は[形状の対応範囲と制限](docs/geometry-support.md)、
+[SAT／SMT テキストの対応範囲](docs/sat-support.md)、
 [SAB／ASM の対応範囲](docs/sab-support.md)を参照してください。
 
 ## インストール
