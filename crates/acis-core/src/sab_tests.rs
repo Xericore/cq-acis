@@ -118,6 +118,87 @@ fn asm_save_versions_are_the_observed_ones_and_nothing_between() {
     }
 }
 #[test]
+fn acis_binaryfile_save_versions_are_the_observed_ones() {
+    assert_eq!(SAB_SAVE_VERSIONS, [20800, 21200, 21500, 21800]);
+    let mut data = fixture(4, 0, None);
+    data[..15].copy_from_slice(b"ACIS BinaryFile");
+    for version in SAB_SAVE_VERSIONS {
+        data[15..19].copy_from_slice(&(version as i32).to_le_bytes());
+        assert_eq!(parse(&data).unwrap().header.save_version as i64, version);
+    }
+    // ASM numbers belong to the other container, and the numbers between the
+    // observed ones stay closed.
+    for version in [400_i32, 700, 20900, 21300, 21700, 21900, 22300] {
+        data[15..19].copy_from_slice(&version.to_le_bytes());
+        let message = parse(&data).unwrap_err().message;
+        assert!(
+            message.contains("unsupported SAB save version"),
+            "{message}"
+        );
+    }
+}
+#[test]
+fn vertex_and_coedge_fields_follow_the_save_version() {
+    // vertex: pattern, edge, [flag from 21200 on], point.
+    // coedge: pattern, next, previous, partner, edge, sense, loop,
+    //         [selector from 21800 on], pcurve.
+    let reference = |out: &mut Vec<u8>| {
+        out.push(12);
+        word(out, -1, 4);
+    };
+    let integer = |out: &mut Vec<u8>| {
+        out.push(4);
+        word(out, 0, 4);
+    };
+    let vertex = |with_flag: bool| {
+        let mut fields = Vec::new();
+        reference(&mut fields);
+        reference(&mut fields);
+        if with_flag {
+            integer(&mut fields);
+        }
+        reference(&mut fields);
+        fields
+    };
+    let coedge = |with_selector: bool| {
+        let mut fields = Vec::new();
+        for _ in 0..5 {
+            reference(&mut fields);
+        }
+        fields.push(11);
+        reference(&mut fields);
+        if with_selector {
+            integer(&mut fields);
+        }
+        reference(&mut fields);
+        fields
+    };
+    let typed = |version: i64, kind: &str, fields: Vec<u8>| {
+        let mut data = fixture(4, 0, Some((kind, fields)));
+        data[..15].copy_from_slice(b"ACIS BinaryFile");
+        data[15..19].copy_from_slice(&(version as i32).to_le_bytes());
+        let document = parse(&data).unwrap();
+        !matches!(document.model.entities()[1], Entity::Raw(_))
+    };
+    for (version, flag, selector) in [
+        (20800, false, false),
+        (21200, true, false),
+        (21500, true, false),
+        (21800, true, true),
+    ] {
+        assert!(typed(version, "vertex", vertex(flag)), "vertex {version}");
+        assert!(!typed(version, "vertex", vertex(!flag)), "vertex {version}");
+        assert!(
+            typed(version, "coedge", coedge(selector)),
+            "coedge {version}"
+        );
+        assert!(
+            !typed(version, "coedge", coedge(!selector)),
+            "coedge {version}"
+        );
+    }
+}
+#[test]
 fn unknown_tags_bad_lengths_and_unbalanced_scopes_fail() {
     for fields in [
         vec![255],

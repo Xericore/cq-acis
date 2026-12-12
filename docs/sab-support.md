@@ -8,7 +8,7 @@ shape conversion; see [usage](usage.md).
 
 | Container | Accepted save versions | Coverage limitation |
 | --- | --- | --- |
-| ACIS BinaryFile, 4-byte words | 20800, 21800 | Includes 20800 payloads from AutoCAD 2004-format DWG solids |
+| ACIS BinaryFile, 4-byte words | 20800, 21200, 21500, 21800 | The data of solids, regions and surfaces in AutoCAD drawings; see [below](#data-of-drawing-entities) |
 | ASM BinaryFile4 | 22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200 | Version acceptance does not imply support for all geometry layouts |
 | ASM BinaryFile8 | Same ASM versions as above | Synthetic framing coverage only; no native eight-byte fixture validated |
 
@@ -29,6 +29,32 @@ Names with `-curve` and `-surface` suffixes are accepted. Unknown entities,
 attributes, and unfamiliar layouts remain `RawEntity`; schema limitations are
 reported with `sab.entity_schema_unsupported`. See [geometry support](geometry-support.md)
 for conversion and explicit NURBS profiles.
+
+## Data of drawing entities
+
+AutoCAD stores the shape of a 3DSOLID, REGION, BODY or surface entity as ACIS
+data in the save version of the drawing format:
+
+| Drawing format | Save version | In a DWG file | In a DXF file |
+| --- | --- | --- | --- |
+| 2004 | 20800 | binary | text |
+| 2007 | 21200 | binary | text |
+| 2010 | 21500 | binary | text |
+| 2013 and later | 21800, 22300 | binary | binary |
+
+The versions of the `ACIS BinaryFile` container are
+`acis_core::sab::SAB_SAVE_VERSIONS`; 21200 and 21500 were added in 0.4.7. Two records
+differ between these versions: a `vertex` has a flag in front of its point from
+21200 on, and a `coedge` has a selector in front of its pcurve from 21800 on.
+`parse_sat_model` reads the same fields in the text form, so the text of a
+DXF entity of the 2007 and 2010 formats is decoded as well. Other applications
+can store other versions in a drawing; a version outside the accepted profiles
+is refused.
+
+This package reads the data only. Taking it out of a drawing, which includes
+undoing the character substitution of the text in a DXF file, is left to a
+DWG or DXF reader. A region or a surface is a body whose faces enclose no
+volume; see [faces of a body that is not a solid](usage.md#faces-of-a-body-that-is-not-a-solid).
 
 ## String values
 

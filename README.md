@@ -20,6 +20,8 @@ CadQuery/OpenCascade shapes.
   selected tolerant boundaries.
 - Convert procedural ASM curves and surfaces through the B-spline fit saved
   beside them, reported as derived geometry with its fit tolerance.
+- Return the faces of a body that is not a solid, such as the region or the
+  surface of a drawing, without sewing them.
 - Inspect topology, metadata, diagnostics, and the source data of unknown records.
 - Use a shared model API to connect external decoders to the CadQuery converter.
 

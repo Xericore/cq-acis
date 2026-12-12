@@ -54,6 +54,21 @@ class CadQueryConversionError(RuntimeError):
         self.code = code
 
 
+@dataclass(frozen=True, slots=True)
+class BodyFaces:
+    """The faces of one body, converted one at a time and not sewn.
+
+    ``shape`` is a Compound of the faces that could be built. ``faces`` holds
+    the entity indices of their source faces, in the order of the faces of the
+    compound. ``failures`` holds, for every face that could not be built, its
+    entity index and the conversion error.
+    """
+
+    shape: object
+    faces: tuple[int, ...]
+    failures: tuple[tuple[int, CadQueryConversionError], ...]
+
+
 EntityT = TypeVar("EntityT", bound=DecodedEntity)
 
 
@@ -3140,6 +3155,69 @@ class CadQueryConverter:
         if not result.isValid():
             raise CadQueryConversionError(f"body ${body.index}: compound is invalid")
         return result
+
+    def convert_body_faces(self, body: BodyEntity) -> BodyFaces:
+        """Convert the faces of one body without sewing them into a solid.
+
+        ``convert_body`` requires closed shells. This is for the bodies it
+        refuses: a sheet body, whose faces bound no volume (the region or the
+        surface of a drawing), and a body with a face or a seam that cannot be
+        built. Every face is converted on its own; a face that fails is
+        reported in ``BodyFaces.failures``, not raised, and the other faces
+        are kept. The faces are not sewn, so the result has no volume and its
+        faces share no edges.
+
+        Raises ``CadQueryConversionError`` when the body has no face or none of
+        its faces can be built.
+        """
+
+        lumps = self._linked_entities(
+            body.lump,
+            LumpEntity,
+            "next_lump",
+            context=f"body ${body.index} lumps",
+        )
+        placement = self._body_placement(body)
+        built: list[tuple[int, object]] = []
+        failures: list[tuple[int, CadQueryConversionError]] = []
+        for lump in lumps:
+            shells = self._linked_entities(
+                lump.shell,
+                ShellEntity,
+                "next_shell",
+                context=f"lump ${lump.index} shells",
+            )
+            for shell in shells:
+                faces = self._linked_entities(
+                    shell.face,
+                    FaceEntity,
+                    "next_face",
+                    context=f"shell ${shell.index} faces",
+                )
+                for face in faces:
+                    try:
+                        built.append((face.index, self._face(face, placement)))
+                    except CadQueryConversionError as error:
+                        failures.append((face.index, error))
+                    except Exception as error:
+                        failure = CadQueryConversionError(
+                            f"face ${face.index}: CadQuery could not build the face"
+                        )
+                        failure.__cause__ = error
+                        failures.append((face.index, failure))
+        if not built:
+            if failures:
+                raise CadQueryConversionError(
+                    f"body ${body.index}: none of its {len(failures)} faces could be built"
+                ) from failures[0][1]
+            raise CadQueryConversionError(f"body ${body.index} has no face")
+        shape = self.cq.Compound.makeCompound(tuple(face for _, face in built))
+        self._sewn_faces.extend((index, face.wrapped) for index, face in built)
+        return BodyFaces(
+            shape,
+            tuple(index for index, _ in built),
+            tuple(failures),
+        )
 
     def convert(self) -> tuple[cq.Shape, ...]:
         """Convert every decoded body, preserving one result per body."""

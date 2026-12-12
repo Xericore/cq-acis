@@ -7,6 +7,7 @@ from typing import Callable, TypeAlias, overload
 
 from .model import (
     AcisContainer,
+    AcisDiagnostic,
     AcisMetadata,
     AcisModel,
     BodyEntity,
@@ -255,6 +256,10 @@ def _decode_coedge(reader: _EntityReader) -> CoedgeEntity:
     edge = reader.read_ref("edge")
     reversed_ = _read_orientation(reader)
     loop = reader.read_ref("loop")
+    # ShapeManager text has the fields of its binary form: a selector in front
+    # of the pcurve from save version 21800 on.
+    if reader.version >= 21800 and reader.read_int() != 0:
+        raise reader._error("unsupported coedge selector")
     pcurve = reader.read_ref("pcurve")
     reader.finish()
     return CoedgeEntity(
@@ -296,12 +301,12 @@ def _decode_edge(reader: _EntityReader) -> EdgeEntity:
 
 
 def _decode_vertex(reader: _EntityReader) -> VertexEntity:
-    result = VertexEntity(
-        reader.raw,
-        _read_pattern(reader),
-        reader.read_ref("edge"),
-        reader.read_ref("point"),
-    )
+    pattern = _read_pattern(reader)
+    edge = reader.read_ref("edge")
+    # ShapeManager text from save version 21200 on: a flag in front of the point.
+    if reader.version >= 21200:
+        reader.read_int()
+    result = VertexEntity(reader.raw, pattern, edge, reader.read_ref("point"))
     reader.finish()
     return result
 
@@ -509,6 +514,11 @@ class SatModel:
             modeler_version=header.modeler_version,
             creation_date=header.creation_date,
         )
+
+    @property
+    def diagnostics(self) -> tuple[AcisDiagnostic, ...]:
+        """SAT decoding reports problems as errors, so a decoded model has none."""
+        return ()
 
     def as_acis_model(self) -> AcisModel:
         """Share decoded entities and original record attachments without reparsing."""

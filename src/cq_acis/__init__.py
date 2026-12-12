@@ -66,6 +66,7 @@ from .entities import (
 )
 from .cadquery import (
     BACKENDS,
+    BodyFaces,
     CadQueryConversionError,
     CadQueryConverter,
     CadQueryDependencyError,
@@ -96,6 +97,7 @@ __all__ = [
     "AcisContainer",
     "BACKENDS",
     "BodyEntity",
+    "BodyFaces",
     "CadQueryConversionError",
     "CadQueryConverter",
     "CadQueryDependencyError",

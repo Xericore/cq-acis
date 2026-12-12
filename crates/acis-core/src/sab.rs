@@ -234,6 +234,11 @@ pub const ASM_SAVE_VERSIONS: [i64; 12] = [
     22000, 22200, 22300, 22400, 22500, 22600, 22700, 22800, 22900, 23000, 23100, 23200,
 ];
 
+/// Save versions admitted for the `ACIS BinaryFile` container: the ones seen
+/// in files. AutoCAD stores 20800 in drawings of the 2004 format, 21200 in
+/// the 2007 format, 21500 in the 2010 format and 21800 in the 2013 format.
+pub const SAB_SAVE_VERSIONS: [i64; 4] = [20800, 21200, 21500, 21800];
+
 /// Read only explicitly admitted save formats; individual entity schemas must
 /// also consume their complete field sequence. Unknown entities remain raw.
 pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<SabDocument> {
@@ -262,7 +267,7 @@ pub fn parse_sab(data: &[u8], source_id: &str, limits: &SabLimits) -> Result<Sab
     };
     let version = c.word()?;
     let allowed = match container {
-        AcisContainer::Sab => matches!(version, 20800 | 21800),
+        AcisContainer::Sab => SAB_SAVE_VERSIONS.contains(&version),
         AcisContainer::AsmSab => ASM_SAVE_VERSIONS.contains(&version),
         _ => false,
     };
@@ -654,7 +659,8 @@ fn decode(r: &mut Reader<'_>, raw: RawEntity, save_version: u32) -> Result<Optio
             let edge = r.reference()?;
             let reversed = r.boolean()?;
             let loop_ref = r.reference()?;
-            if save_version != 20800 && r.integer()? != 0 {
+            // The selector in front of the pcurve exists from 21800 on.
+            if save_version >= 21800 && r.integer()? != 0 {
                 return Err(error(r.offset, "unsupported coedge selector"));
             }
             let pcurve = r.reference()?;
@@ -685,7 +691,8 @@ fn decode(r: &mut Reader<'_>, raw: RawEntity, save_version: u32) -> Result<Optio
         "vertex" => {
             let pattern = r.reference()?;
             let edge = r.reference()?;
-            if save_version != 20800 {
+            // The flag in front of the point exists from 21200 on.
+            if save_version >= 21200 {
                 let _source_vertex_flag = r.integer()?;
             }
             let point = r.reference()?;

@@ -18,3 +18,8 @@ Its bounded token grammar and entity layouts were informed by:
 
 Existing corpus files retain their separate upstream notices in `corpus/` and
 are excluded from distribution artifacts. InventorLoader source is not used.
+
+Test fixtures taken from the sample drawings of ACadSharp
+(https://github.com/DomCR/ACadSharp, MIT) are listed in
+`tests/fixtures/README.md` with their notice; they are excluded from
+distribution artifacts as well.

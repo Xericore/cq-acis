@@ -106,6 +106,37 @@ for position, entity in converter.source_faces(shape).items():
         attribute = raw.values[0]  # next attribute of the same owner
 ```
 
+## Faces of a body that is not a solid
+
+`convert_body()` returns a solid or raises. Some bodies have no solid to
+return: a sheet body, such as the region or the surface of a drawing, whose
+faces enclose no volume, and a body with a face or a seam that this package
+cannot build. Since 0.4.7 `CadQueryConverter.convert_body_faces(body)` converts
+the faces of such a body one at a time and returns them without sewing:
+
+```python
+from cq_acis import CadQueryConversionError, CadQueryConverter
+
+converter = CadQueryConverter(model, backend="occt")
+for body in model.bodies():
+    try:
+        shape = converter.convert_body(body)
+    except CadQueryConversionError:
+        result = converter.convert_body_faces(body)  # raises if no face can be built
+        shape = result.shape                         # a Compound of faces
+        for face, error in result.failures:          # faces that were left out
+            print(face, error.code, str(error))
+```
+
+The result is a `BodyFaces` with three fields. `shape` is a Compound of the
+faces that could be built, `faces` holds the entity indices of their source
+faces in the order of the faces of the compound, and `failures` holds the
+entity index and the `CadQueryConversionError` of every face that could not be
+built. The faces are checked one by one as in a solid conversion, but nothing
+is checked between them: they share no edges and the result has no volume. Use
+it to show or measure the faces, not as a replacement for a solid.
+`source_faces()` accepts the compound as well.
+
 ## Export and visual inspection
 
 Use CadQuery's exporters on a converted shape:
