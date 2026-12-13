@@ -3082,10 +3082,13 @@ class CadQueryConverter:
         # such a result as a Compound of independently closed Shells rather
         # than one non-manifold Shell, so retain every closed component.
         components = tuple(result.Shells())
-        if not components and len(faces) == 1 and faces[0].loop.is_null and isinstance(
-                self.model.resolve(faces[0].surface), (SphereSurfaceEntity, TorusSurfaceEntity)):
-            # Sewing returns a Face for a single closed surface. Retain that
-            # face in an explicit shell; closure/validity are still checked.
+        if not components and len(faces) == 1 and (
+                self._source_closes(faces) if not faces[0].loop.is_null else isinstance(
+                    self.model.resolve(faces[0].surface), (SphereSurfaceEntity, TorusSurfaceEntity))):
+            # Sewing returns a Face for a single closed surface: a sphere or
+            # torus without a loop, or a face whose loops use every edge
+            # twice (a ring bounded by its own seams). Retain that face in an
+            # explicit shell; closure/validity are still checked.
             from OCP.BRep import BRep_Builder
             from OCP.TopoDS import TopoDS_Shell
             wrapped = TopoDS_Shell()

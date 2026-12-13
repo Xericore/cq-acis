@@ -82,12 +82,34 @@ or reinterpret saved/tolerant pcurves. A kernel repair that reverses source
 traversal, including the currently unqualified mirrored case, is rejected.
 `periodic_seam_faces` records the source face, loops, edges and validation bounds.
 
+The UV curve of a generator or of a circular section is a straight line of the
+chart, and OCCT stores it as one only when the edge lies exactly as the cylinder
+has it. A cylinder saved with its axis a part in a billion off its generators,
+or with oblique sections far from the origin, gets fitted UV curves instead.
+Since 0.4.9 such a curve is taken as the line when none of its points leaves the
+chord between its ends, at the same fraction of its interval, by more than the
+roundoff of the chart (the model resolution as an angle at the radius of the
+cylinder, and as a length along it), and a boundary is taken to wind once when
+the turn summed from the ends of its UV curves is a full turn within that
+roundoff. Earlier releases compared the turn at 1e-10 rad and wanted a stored
+line, and reported the face as `geometry.face_invalid`. The checks of the seam
+are unchanged. A face only these allowances admit is recorded with
+`fitted_uv_curves: true`; when its seam does not verify, the face is left to the
+other constructions, as before, instead of raising.
+
 Sewn shells are checked for actual edge incidence, closure and orientation before
 the OCCT `Closed` flag is set. An unset flag alone no longer rejects a closed
 shell; a genuinely open shell is rejected even if its flag is already true.
 `shell_closure_checks` records the original flag and the checked component.
 Open auxiliary bodies are not omitted or promoted to solids. A valid primary
 body therefore does not by itself make complete-file conversion successful.
+
+Sewing one face returns the face, not a shell. A sphere or torus without a loop
+is kept in a shell of its own, and since 0.4.9 so is a single face whose loops
+use every edge twice: a ring bounded by its own two seams, as a revolved closed
+profile on a spline surface is saved. The same incidence, closure and
+orientation checks apply. A single face with a free edge stays
+`geometry.sewing_no_shell`.
 
 ## Sewing at the model resolution (unreleased)
 

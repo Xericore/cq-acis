@@ -53,25 +53,42 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
                                               code='geometry.analytic_trim_mismatch')
     boundaries = []
     winding = []
+    # The face builder fits the UV curve of an edge it cannot place in closed
+    # form: an elliptic section, or a generator of a cylinder whose axis is
+    # not along a coordinate axis. A fitted curve carries the roundoff of its
+    # fit, so a straight UV curve is told by its points and a turn is counted
+    # within the roundoff of the chart. A boundary winds a whole number of
+    # times, which that roundoff cannot blur. ``fitted`` marks a face only
+    # these allowances admit: for it, a seam that does not verify is no
+    # result, as it was before they existed, rather than an error.
+    angle_slack, _ = converter._chart_slack(geometry)
+    fitted = False
     for wire in wires:
         delta = [0., 0.]
         for edge in wire.Edges():
             curve = BRep_Tool.Curve_s(edge.wrapped, 0., 0.)
             pc = BRep_Tool.CurveOnSurface_s(edge.wrapped, original.wrapped, 0., 0.)
-            linear_uv = isinstance(curve, Geom_Line) or not elliptic_sections
-            if (not isinstance(curve, (Geom_Circle, Geom_Ellipse, Geom_Line))
-                    or pc is None or (linear_uv and not isinstance(pc, Geom2d_Line))):
+            if not isinstance(curve, (Geom_Circle, Geom_Ellipse, Geom_Line)) or pc is None:
                 return None
             first, last = BRep_Tool.Range_s(edge.wrapped)
+            linear_uv = isinstance(curve, Geom_Line) or not elliptic_sections
+            if linear_uv and not isinstance(pc, Geom2d_Line):
+                if not _straight_in_chart(pc, first, last, angle_slack, converter.tolerance):
+                    return None
+                fitted = True
             start, end = pc.Value(first), pc.Value(last)
             sign = -1 if edge.wrapped.Orientation() == TopAbs_REVERSED else 1
             delta[0] += sign * (end.X() - start.X())
             delta[1] += sign * (end.Y() - start.Y())
             boundaries.append((edge, curve, first, last))
-        if abs(abs(delta[0]) - 2 * math.pi) > 1e-10 or abs(delta[1]) > converter.tolerance:
+        excess = abs(abs(delta[0]) - 2 * math.pi)
+        if excess > angle_slack or abs(delta[1]) > converter.tolerance:
             return None
+        fitted = fitted or excess > 1e-10
         winding.append(delta[0])
-    if abs(sum(winding)) > 1e-10:
+    if abs(sum(winding)) > (2 * angle_slack if fitted else 1e-10):
+        if fitted:
+            return None
         raise CadQueryConversionError('cylinder boundary windings have inconsistent senses',
                                       code='geometry.boundary_orientation')
     fixer = ShapeFix_Face(original.wrapped)
@@ -101,13 +118,34 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     except CadQueryConversionError:
         raise
     except Exception as error:
+        if fitted:
+            return None
         raise CadQueryConversionError(f'face ${face.index}: cylinder seam verification failed: {error}',
                                       code='geometry.analytic_trim_mismatch') from error
     converter.periodic_seam_faces.append(dict(face=face.index,
         loops=[loop.index for loop in loops], edges=[co.edge.index for co in coedges],
         method='cylinder chart seam; unchanged oriented 3D curves and complete trim intervals',
-        elliptic_sections=elliptic_sections, source_sense_restored=restored, **proof))
+        elliptic_sections=elliptic_sections, source_sense_restored=restored,
+        fitted_uv_curves=fitted, **proof))
     return result
+
+
+def _straight_in_chart(pcurve, first, last, angle_slack, length_slack) -> bool:
+    """Whether a fitted UV curve is the straight segment between its ends.
+
+    The UV curve of a generator or of a circular section of a cylinder is a
+    straight line of the chart, run at a constant rate. The curve is taken as
+    that line when no point of it leaves the chord, at the same fraction of
+    the interval, by more than the roundoff of the chart.
+    """
+    start, end = pcurve.Value(first), pcurve.Value(last)
+    for step in range(1, 16):
+        fraction = step / 16
+        point = pcurve.Value(first + (last - first) * fraction)
+        if (abs(point.X() - (start.X() + (end.X() - start.X()) * fraction)) > angle_slack
+                or abs(point.Y() - (start.Y() + (end.Y() - start.Y()) * fraction)) > length_slack):
+            return False
+    return True
 
 
 def _check_elliptic_sections(converter, edges, curves, wires, geometry, placement):
