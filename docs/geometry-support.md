@@ -124,6 +124,17 @@ source shell, its number of faces and the tolerance. If the second pass does not
 close the shell either, the first failure is reported. A shell that the default
 pass closes is never sewn again.
 
+Since 0.4.10 a third pass follows for tolerant edges. A tolerant edge carries
+the tolerance that the source saved with it, and its two faces can differ by
+that much along it: one face can use the edge whole where the other uses it in
+two parts. When the shell is still open and the edges that are left free carry
+a tolerance above the model resolution, the same faces are sewn once more at
+the largest tolerance of those free edges, up to 0.01 mm. The pass has to keep
+every face, and its result passes the same incidence, closure and orientation
+checks. `resewn_shells` then records `basis: "tolerant_edges"` with the
+tolerance. A source shell with a free edge is never sewn wider, and a larger
+saved tolerance is not used.
+
 ## Oblique cylinder sections and paired generator loops (unreleased)
 
 Two disjoint, complete elliptic plane sections of a circular cylinder can bound
@@ -169,6 +180,51 @@ boundary point must lie within the model `resabs` of the stored plane,
 otherwise the same error is raised as before. A face that the usual
 construction builds is not affected. `plane_resolution_faces` records the
 source face and the measured deviation.
+
+Since 0.4.10 an edge of such a face that has no curve on the plane and leaves
+the plane by more than its own tolerance takes the model resolution as its
+tolerance, with its vertices. Earlier releases left such an edge at the
+kernel's default tolerance, and the face failed the validity check.
+
+## Boundaries without a saved UV curve (0.4.10)
+
+A boundary that the model saves without a UV curve gets one from OCCT's
+projector, and the curve has to stay within the model resolution of the 3D
+boundary at equal parameters. Two cases are now handled before and after the
+projector. The limit is the same in both, and the 3D curves do not change.
+
+*A boundary along one parameter of a spline surface.* The ends of the boundary
+are inverted on the surface. When they share one parameter, the straight line
+of the chart between them, linear in the 3D parameter, is taken as the UV curve
+if it passes the deviation check, and the projector is not called. An end on
+the closing parameter of a closed surface, an end outside the surface or the
+saved chart of the face, and every boundary whose line misses the limit are
+left to the projector as before. Faces of spline surfaces bounded by their own
+parameter lines convert in a fraction of the time.
+
+*A projected curve that misses the limit.* The projector approximates, and its
+curve can be further from a boundary than the boundary is from the surface: a
+stored fit of an intersection within 1e-7 mm of a cylinder could be turned
+down with `geometry.pcurve_mismatch` at 1e-5 mm. Such a boundary is now
+sampled. For a spline boundary the UV curve is a cubic through the surface
+parameters of points of each knot span and their derivatives, which follow
+from the derivative of the 3D curve and the partials of the surface, so the
+knots of low continuity of a stored fit are followed; evenly spaced samples
+are the fallback. A sampled curve replaces the projected one only when it
+holds the limit, and inside the saved chart where the face has one. A boundary
+that is off its surface by more than the limit is turned down as before.
+
+## Edges at a tolerant vertex within the model resolution (0.4.10)
+
+The curve of an edge at a tolerant vertex ends where the source kernel left
+it. Earlier releases put that end on the saved vertex only when it was further
+away than the model resolution. An end that is closer than that, and further
+than the 1e-7 mm at which OCCT takes two points for one, left the edges that
+meet at the vertex apart, and their loop failed with "wire is not closed" or
+"could not assemble the wire". Such an end is now put on the saved vertex as
+well, with the bound of the vertex as its tolerance. The curves and their trim
+intervals are unchanged, and an end beyond its checked bound is an error as
+before.
 
 ## Explicit NURBS profiles
 
@@ -274,9 +330,9 @@ compatibility or correspondence with a vendor application's current model state.
 
 ## Precision and failure behavior
 
-The converter preserves source 3D boundary curves. Projected 2D trims may be
-numerical approximations, but their curve-on-surface deviation must stay within
-the original model's `resabs`. Qualified saved UV splines may use the observed
+The converter preserves source 3D boundary curves. Projected or sampled 2D
+trims may be numerical approximations, but their curve-on-surface deviation
+must stay within the original model's `resabs`. Qualified saved UV splines may use the observed
 [source edge bound](tolerant-trims.md#local-edge-bound) introduced in the 0.3.4
 implementation, with explicit per-edge diagnostics and unchanged geometry.
 Failed projection, disconnected trims, invalid faces and open shells remain

@@ -247,6 +247,10 @@ BACKENDS = ("auto", "cadquery", "occt")
 _STORED_FIT_MARGIN = 2.0
 # OCCT's BRepBuilderAPI_Sewing sews at this tolerance (mm) unless told otherwise.
 _DEFAULT_SEWING_TOLERANCE = 1.0e-6
+# Largest tolerance (mm) of tolerant edges at which an open shell is sewn again.
+_TOLERANT_SEWING_LIMIT = 1.0e-2
+# Distance (mm) below which OCCT takes two points for one (Precision::Confusion).
+_VERTEX_PRECISION = 1.0e-7
 # UV samples per boundary edge when the wires of a face on a periodic support
 # are compared; the comparison only orders the wires and counts whole periods.
 _PATCH_SAMPLES = 16
@@ -311,6 +315,8 @@ class CadQueryConverter:
         self.bounded_surface_faces: list[dict] = []
         self.saved_pcurves: list[dict] = []
         self.unresolved_saved_pcurves: list[dict] = []
+        # The surface whose parameters were last inverted, with its analysis.
+        self._uv_inversion = None
         self.spindle_torus_faces: list[dict] = []
         self._spindle_charts = {}
         self.source_edge_tolerances: list[dict] = []
@@ -530,8 +536,13 @@ class CadQueryConverter:
         record = saved_vertex_bound(self, reference, placement)
         return self.tolerance if record is None else record["tolerance_mm"]
 
-    def _place_tolerant_vertices(self, shape, edge, placement) -> None:
-        """Put the ends of an edge on their tolerant source points, within the checked bounds."""
+    def _place_tolerant_vertices(self, shape, edge, placement, within_resolution=False) -> None:
+        """Put the ends of an edge on their tolerant source points, within the checked bounds.
+
+        With ``within_resolution`` an end that is closer to its source point
+        than the model resolution is put on it as well, when OCCT would not
+        take the two for one point.
+        """
         from OCP.BRep import BRep_Builder
         from OCP.gp import gp_Pnt
         references = (edge.start_vertex, edge.end_vertex)
@@ -546,10 +557,11 @@ class CadQueryConverter:
         for vertex in vertices:
             point = Vec3(*vertex.Center().toTuple())
             target, bound = min(targets, key=lambda item: (item[0] - point).magnitude)
-            if (target - point).magnitude > bound:
+            distance = (target - point).magnitude
+            if distance > bound:
                 raise CadQueryConversionError("tolerant endpoint exceeds its checked bound",
                                               code="geometry.tolerant_endpoint_mismatch")
-            if bound > self.tolerance:
+            if bound > self.tolerance or (within_resolution and distance > _VERTEX_PRECISION):
                 builder.UpdateVertex(vertex.wrapped, gp_Pnt(target.x, target.y, target.z), bound)
 
     def _linked_entities(
@@ -841,8 +853,17 @@ class CadQueryConverter:
             endpoint_bound = self._validate_inline_use(coedge, result, placement) if inline else None
             if tolerant:
                 try:
-                    if self._check_tolerant_boundary(edge, coedge, curve, placement) > self.tolerance:
+                    deviation = self._check_tolerant_boundary(edge, coedge, curve, placement)
+                    if deviation > self.tolerance:
                         self._place_tolerant_vertices(result, edge, placement)
+                    elif deviation > _VERTEX_PRECISION:
+                        # The ends are within the model resolution of their
+                        # vertices, and still apart for OCCT: the edges that
+                        # meet there would not join into a wire.
+                        try:
+                            self._place_tolerant_vertices(result, edge, placement, within_resolution=True)
+                        except CadQueryConversionError:
+                            pass
                 except CadQueryConversionError as error:
                     if error.code != 'geometry.tolerant_endpoint_mismatch':
                         raise
@@ -1426,6 +1447,7 @@ class CadQueryConverter:
                         coedge, geometry, first, last, edge.wrapped.Orientation() == TopAbs_REVERSED)
                 associated = None
                 associated_limit = None
+                projected = False
                 if coedge is not None:
                     source_edge = self._require(coedge.edge, EdgeEntity, context='associated curve')
                     associated = self._supported_curves.get(source_edge.curve.index)
@@ -1447,14 +1469,24 @@ class CadQueryConverter:
                                             placement.vector(Vec3(1., 0., 0.)).magnitude + self.tolerance)
                     if pcurve is None:
                         pcurve = project_supported_curve(curve, geometry, first, last, associated_limit)
+                        projected = True
                 # A stored fit of the support or of the boundary curve is off
                 # its source by up to its saved fit tolerance; that budget is
                 # added to the projection, to the check below and to the edge.
                 allowance = self._approximation_tolerance(getattr(geometry, 'source_geometry', None))
                 if coedge is not None:
                     allowance += self._approximation_tolerances.get(source_edge.curve.index, 0.0)
+                checked = None
+                if pcurve is None:
+                    # A boundary that is an isoparametric curve of a spline
+                    # surface is a straight line of the chart; it is taken as
+                    # one when it passes the deviation check below, without
+                    # the projector.
+                    pcurve, checked = self._isoparametric_pcurve(
+                        curve, surface, first, last, getattr(geometry, "uv_bounds", None))
                 if pcurve is None and not allowance:
                     pcurve = GeomProjLib.Curve2d_s(curve, first, last, surface, self.tolerance * 0.1)
+                    projected = True
                     if pcurve is not None and not pcurve.IsPeriodic() and (
                             pcurve.FirstParameter() > first + 1e-9 or pcurve.LastParameter() < last - 1e-9):
                         # The projector kept only part of the edge range (a full
@@ -1463,6 +1495,7 @@ class CadQueryConverter:
                 elif pcurve is None:
                     # The projector can also throw on a fitted curve or support;
                     # the sampled pcurve then stands in, under the same check.
+                    projected = True
                     for projection_tolerance in (self.tolerance * 0.1, allowance):
                         try:
                             pcurve = GeomProjLib.Curve2d_s(curve, first, last, surface, projection_tolerance)
@@ -1497,9 +1530,12 @@ class CadQueryConverter:
                 # OCCT's projector can return an approximation and its output
                 # tolerance is not exposed by the Python binding. Independently
                 # bound same-parameter deviation before attaching that curve.
-                check = GeomLib_CheckCurveOnSurface(GeomAdaptor_Curve(curve, first, last))
-                check.Perform(Adaptor3d_CurveOnSurface(
-                    Geom2dAdaptor_Curve(pcurve, first, last), GeomAdaptor_Surface(surface)))
+                if checked is not None and not any(shift):
+                    check = checked  # The isoparametric line was checked as it is attached.
+                else:
+                    check = GeomLib_CheckCurveOnSurface(GeomAdaptor_Curve(curve, first, last))
+                    check.Perform(Adaptor3d_CurveOnSurface(
+                        Geom2dAdaptor_Curve(pcurve, first, last), GeomAdaptor_Surface(surface)))
                 limit, source_limit = associated_limit or self.tolerance, None
                 if allowance:
                     # The saved fit tolerance is the modeller's own estimate; an
@@ -1527,6 +1563,44 @@ class CadQueryConverter:
                             pcurve.Translate(gp_Vec2d(*shift))
                             check.Perform(Adaptor3d_CurveOnSurface(
                                 Geom2dAdaptor_Curve(pcurve, first, last), GeomAdaptor_Surface(surface)))
+                if projected and check.IsDone() and math.isfinite(check.MaxDistance()) and check.MaxDistance() > limit:
+                    # The projector approximates: its curve can be further from
+                    # a boundary than the boundary is from the surface. The
+                    # parameters of points sampled along the boundary replace
+                    # it when they hold the same limit; the limit is unchanged.
+                    for samples in (-16, -64, 385) if allowance else (-16, -64, 97, 385):
+                        # Span by span for a spline boundary, then evenly spaced.
+                        sampled = (self._sampled_pcurve(curve, surface, first, last, periods, limit, samples)
+                                   if samples > 0 else
+                                   self._span_sampled_pcurve(curve, surface, first, last, periods, limit, -samples))
+                        if sampled is None:
+                            continue
+                        start, end = sampled.Value(first), sampled.Value(last)
+                        ends = [[start.X(), start.Y()], [end.X(), end.Y()]]
+                        if edge.wrapped.Orientation() == TopAbs_REVERSED:
+                            ends.reverse()
+                        moved = [0., 0.]
+                        if previous_end is not None:
+                            for d, period in enumerate(periods):
+                                if period is not None:
+                                    moved[d] = round((previous_end[d] - ends[0][d]) / period) * period
+                        if latitude_limit is not None:
+                            moved[1] = -round((ends[0][1] + ends[1][1]) / (4 * math.pi)) * 2 * math.pi
+                        sampled.Translate(gp_Vec2d(*moved))
+                        resampled = GeomLib_CheckCurveOnSurface(GeomAdaptor_Curve(curve, first, last))
+                        resampled.Perform(Adaptor3d_CurveOnSurface(
+                            Geom2dAdaptor_Curve(sampled, first, last), GeomAdaptor_Surface(surface)))
+                        if not (resampled.IsDone() and math.isfinite(resampled.MaxDistance())
+                                and resampled.MaxDistance() <= limit):
+                            continue
+                        if getattr(geometry, "uv_bounds", None) is not None:
+                            try:
+                                self._check_uv_trim(sampled, first, last, geometry.uv_bounds, loop_index)
+                            except CadQueryConversionError:
+                                break
+                        pcurve, check, shift = sampled, resampled, moved
+                        uv_start, uv_end = ends
+                        break
                 # An inline use can need its checked TEDGE bound at a source
                 # endpoint even when its reparameterized pcurve is exact.
                 if check.IsDone() and math.isfinite(check.MaxDistance()) and (inline is not None or check.MaxDistance() > limit):
@@ -1710,6 +1784,100 @@ class CadQueryConverter:
                 return True
         return False
 
+    def _isoparametric_pcurve(self, curve, surface, first, last, uv_bounds=None):
+        """Straight UV line of a boundary that is an isoparametric curve of a spline surface.
+
+        The ends of ``curve`` are inverted on the surface; when they share one
+        parameter, the line between them, linear in the 3D parameter, is the
+        candidate. It is returned with its deviation check only when that
+        check holds the model resolution over the whole interval, so it is
+        accepted under the same test as a projected curve. An end on the
+        closing parameter of a closed surface has two images, and an inverted
+        end can be an image outside the surface or its saved chart; these are
+        left to the projector, as is every other case.
+        """
+        from OCP.Adaptor3d import Adaptor3d_CurveOnSurface
+        from OCP.Geom import Geom_BSplineSurface, Geom_RectangularTrimmedSurface
+        from OCP.Geom2d import Geom2d_BSplineCurve
+        from OCP.Geom2dAdaptor import Geom2dAdaptor_Curve
+        from OCP.GeomAdaptor import GeomAdaptor_Curve, GeomAdaptor_Surface
+        from OCP.GeomLib import GeomLib_CheckCurveOnSurface
+        from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+        from OCP.TColgp import TColgp_Array1OfPnt2d
+        from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+        from OCP.gp import gp_Pnt2d
+        basis = surface.BasisSurface() if isinstance(surface, Geom_RectangularTrimmedSurface) else surface
+        if not isinstance(basis, Geom_BSplineSurface):
+            return None, None
+        try:
+            held = self._uv_inversion
+            if held is None or held[0] is not surface:
+                held = self._uv_inversion = (surface, ShapeAnalysis_Surface(surface))
+            analysis = held[1]
+            ends = []
+            for parameter in (first, last):
+                uv = analysis.ValueOfUV(curve.Value(parameter), self.tolerance)
+                if not analysis.Gap() <= self.tolerance:
+                    return None, None
+                ends.append((uv.X(), uv.Y()))
+            (u_start, v_start), (u_end, v_end) = ends
+            scale = max(1., abs(u_start), abs(u_end), abs(v_start), abs(v_end))
+            same_u, same_v = (abs(u_start - u_end) <= 1e-9 * scale, abs(v_start - v_end) <= 1e-9 * scale)
+            if same_u == same_v:
+                return None, None  # Not along one parameter, or a closed curve.
+            u_low, u_high, v_low, v_high = surface.Bounds()
+            slack = 1e-9 * scale
+            for closed, values, bounds in ((surface.IsUClosed(), (u_start, u_end), (u_low, u_high)),
+                                           (surface.IsVClosed(), (v_start, v_end), (v_low, v_high))):
+                if closed and any(abs(value - bound) <= slack for value in values for bound in bounds):
+                    return None, None
+            charts = [(u_low, u_high, v_low, v_high)]
+            if uv_bounds is not None:
+                charts.append(tuple(uv_bounds[:4]))
+            for chart in charts:
+                if not (all(chart[0] - slack <= value <= chart[1] + slack for value in (u_start, u_end))
+                        and all(chart[2] - slack <= value <= chart[3] + slack for value in (v_start, v_end))):
+                    return None, None
+
+            def settle(value, lower, upper):
+                # The inversion ends within its own roundoff of a chart bound.
+                for chart in charts:
+                    for bound in (chart[lower], chart[upper]):
+                        if abs(value - bound) <= slack:
+                            return bound
+                return value
+
+            def shared(one, other, lower, upper):
+                # The one value of the parameter that the curve keeps.
+                one, other = settle(one, lower, upper), settle(other, lower, upper)
+                bounds = {chart[index] for chart in charts for index in (lower, upper)}
+                return one if one in bounds else other if other in bounds else (one + other) / 2
+
+            if same_u:
+                u_start = u_end = shared(u_start, u_end, 0, 1)
+                v_start, v_end = settle(v_start, 2, 3), settle(v_end, 2, 3)
+            else:
+                v_start = v_end = shared(v_start, v_end, 2, 3)
+                u_start, u_end = settle(u_start, 0, 1), settle(u_end, 0, 1)
+            poles = TColgp_Array1OfPnt2d(1, 2)
+            poles.SetValue(1, gp_Pnt2d(u_start, v_start))
+            poles.SetValue(2, gp_Pnt2d(u_end, v_end))
+            knots = TColStd_Array1OfReal(1, 2)
+            knots.SetValue(1, first)
+            knots.SetValue(2, last)
+            multiplicities = TColStd_Array1OfInteger(1, 2)
+            multiplicities.SetValue(1, 2)
+            multiplicities.SetValue(2, 2)
+            pcurve = Geom2d_BSplineCurve(poles, knots, multiplicities, 1, False)
+            check = GeomLib_CheckCurveOnSurface(GeomAdaptor_Curve(curve, first, last))
+            check.Perform(Adaptor3d_CurveOnSurface(
+                Geom2dAdaptor_Curve(pcurve, first, last), GeomAdaptor_Surface(surface)))
+            if check.IsDone() and math.isfinite(check.MaxDistance()) and check.MaxDistance() <= self.tolerance:
+                return pcurve, check
+        except Exception:  # OCP raises unrelated Standard_* classes.
+            pass
+        return None, None
+
     @staticmethod
     def _sampled_pcurve(curve, surface, first, last, periods, limit, samples=97):
         """Interpolate the surface parameters of points sampled along ``curve``.
@@ -1744,6 +1912,113 @@ class CadQueryConverter:
             interpolation.Perform()
             return interpolation.Curve() if interpolation.IsDone() else None
         except Exception:
+            return None
+
+    @staticmethod
+    def _span_sampled_pcurve(curve, surface, first, last, periods, limit, per_span=8, most=8000):
+        """Surface parameters of a spline boundary, as a cubic through values and derivatives.
+
+        A stored fit of an intersection is a spline of low continuity at its
+        knots, and so are its surface parameters: one interpolation through
+        evenly spaced samples converges slowly there. Here each knot span is
+        cut into ``per_span`` intervals, and on each the cubic is fixed by the
+        surface parameters of its two ends and their derivatives, which follow
+        from the derivative of the 3D curve and the partials of the surface.
+        The pieces meet with one tangent where the 3D curve has one. The 2D
+        curve keeps the 3D parameter; the caller checks the deviation.
+        ``None`` for another kind of curve or a failure.
+        """
+        from OCP.Geom import Geom_BSplineCurve, Geom_TrimmedCurve
+        from OCP.Geom2d import Geom2d_BSplineCurve
+        from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+        from OCP.TColgp import TColgp_Array1OfPnt2d
+        from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+        from OCP.gp import gp_Pnt, gp_Pnt2d, gp_Vec
+        try:
+            basis = curve.BasisCurve() if isinstance(curve, Geom_TrimmedCurve) else curve
+            if not isinstance(basis, Geom_BSplineCurve) or basis.IsPeriodic():
+                return None
+            slack = 1e-9 * max(1., abs(first), abs(last))
+            count = basis.NbKnots()
+            if first < basis.Knot(1) - slack or last > basis.Knot(count) + slack:
+                return None
+            # Knot spans of the 3D curve inside the boundary: (start, end, span index).
+            spans = []
+            for index in range(1, count):
+                low, high = max(first, basis.Knot(index)), min(last, basis.Knot(index + 1))
+                if high - low > slack:
+                    spans.append((low, high, index))
+            if not spans or len(spans) * per_span > most:
+                return None
+            analysis = ShapeAnalysis_Surface(surface)
+            point, tangent = gp_Pnt(), gp_Vec()
+            on_surface, along_u, along_v = gp_Pnt(), gp_Vec(), gp_Vec()
+
+            def derivative(uv):
+                # d(u, v)/dt from dP/dt = Su du/dt + Sv dv/dt.
+                surface.D1(uv[0], uv[1], on_surface, along_u, along_v)
+                uu, uv_, vv = along_u.Dot(along_u), along_u.Dot(along_v), along_v.Dot(along_v)
+                determinant = uu * vv - uv_ * uv_
+                if not determinant > 1e-12 * uu * vv or not uu * vv > 0.:
+                    raise ValueError("singular surface parameters")
+                a, b = tangent.Dot(along_u), tangent.Dot(along_v)
+                return ((a * vv - b * uv_) / determinant, (b * uu - a * uv_) / determinant)
+
+            previous = None
+            # Per sample: parameter, (u, v), derivative arriving, derivative leaving.
+            samples = []
+            for low, high, index in spans:
+                for i in range(per_span + 1):
+                    t = high if i == per_span else low + (high - low) * i / per_span
+                    basis.LocalD1(t, index, index + 1, point, tangent)
+                    if i == 0 and samples:
+                        value = samples[-1][1]
+                    else:
+                        uv = (analysis.ValueOfUV(point, limit) if previous is None
+                              else analysis.NextValueOfUV(previous, point, limit))
+                        if not analysis.Gap() <= limit:
+                            return None
+                        found = [uv.X(), uv.Y()]
+                        if previous is not None:
+                            for d, period in enumerate(periods):
+                                if period is not None:
+                                    found[d] += round(((previous.X(), previous.Y())[d] - found[d]) / period) * period
+                        value = tuple(found)
+                        previous = gp_Pnt2d(*value)
+                    slope = derivative(value)
+                    if i == 0 and samples:
+                        samples[-1][3] = slope  # Leaving the knot, in the next span.
+                    else:
+                        samples.append([t, value, slope, slope])
+            poles, knots, multiplicities = [samples[0][1]], [samples[0][0]], [4]
+            for (t0, start, _, leaving), (t1, end, arriving, onward) in zip(samples, samples[1:]):
+                third = (t1 - t0) / 3.
+                poles.append((start[0] + third * leaving[0], start[1] + third * leaving[1]))
+                poles.append((end[0] - third * arriving[0], end[1] - third * arriving[1]))
+                knots.append(t1)
+                scale = max(1., abs(arriving[0]), abs(arriving[1]), abs(onward[0]), abs(onward[1]))
+                if max(abs(arriving[0] - onward[0]), abs(arriving[1] - onward[1])) > 1e-9 * scale:
+                    poles.append(end)  # Two tangents at this knot of the 3D curve.
+                    multiplicities.append(3)
+                else:
+                    multiplicities.append(2)
+            poles.append(samples[-1][1])
+            multiplicities[-1] = 4  # The last sample has one tangent, so no pole was added for it.
+            if len(poles) != sum(multiplicities) - 4:
+                return None
+            pole_array = TColgp_Array1OfPnt2d(1, len(poles))
+            for index, pole in enumerate(poles, 1):
+                pole_array.SetValue(index, gp_Pnt2d(*pole))
+            knot_array = TColStd_Array1OfReal(1, len(knots))
+            multiplicity_array = TColStd_Array1OfInteger(1, len(knots))
+            for index, (knot, multiplicity) in enumerate(zip(knots, multiplicities), 1):
+                knot_array.SetValue(index, knot)
+                multiplicity_array.SetValue(index, multiplicity)
+            pcurve = Geom2d_BSplineCurve(pole_array, knot_array, multiplicity_array, 3, False)
+            if abs(pcurve.FirstParameter() - first) > slack or abs(pcurve.LastParameter() - last) > slack:
+                return None
+            return pcurve
+        except Exception:  # OCP raises unrelated Standard_* classes.
             return None
 
     @staticmethod
@@ -1867,11 +2142,11 @@ class CadQueryConverter:
         more than the model resolution.
         """
         from ._supported_curves import support_geometry
-        from OCP.BRep import BRep_Tool
+        from OCP.BRep import BRep_Builder, BRep_Tool
         from OCP.BRepAdaptor import BRepAdaptor_Curve
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
         from OCP.BRepLib import BRepLib
-        from OCP.TopAbs import TopAbs_EDGE
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
         from OCP.TopExp import TopExp_Explorer
         from OCP.TopoDS import TopoDS
 
@@ -1888,14 +2163,15 @@ class CadQueryConverter:
                 yield TopoDS.Edge_s(explorer.Current())
                 explorer.Next()
 
-        plane, deviation = geometry.surface.Pln(), 0.0
-        for wire in wires:
-            for edge in edges(wire.wrapped):
-                curve = BRepAdaptor_Curve(edge)
-                first, last = curve.FirstParameter(), curve.LastParameter()
-                for step in range(_PLANE_BOUNDARY_SAMPLES + 1):
-                    point = curve.Value(first + (last - first) * step / _PLANE_BOUNDARY_SAMPLES)
-                    deviation = max(deviation, plane.Distance(point))
+        plane = geometry.surface.Pln()
+
+        def off_plane(edge):
+            curve = BRepAdaptor_Curve(edge)
+            first, last = curve.FirstParameter(), curve.LastParameter()
+            return max(plane.Distance(curve.Value(first + (last - first) * step / _PLANE_BOUNDARY_SAMPLES))
+                       for step in range(_PLANE_BOUNDARY_SAMPLES + 1))
+
+        deviation = max((off_plane(edge) for wire in wires for edge in edges(wire.wrapped)), default=0.0)
         if deviation > self.tolerance:
             return None
         builder = BRepBuilderAPI_MakeFace(geometry.surface, wires[0].wrapped, True)
@@ -1907,6 +2183,17 @@ class CadQueryConverter:
         # The edges carry the kernel's default tolerance. Their curves on this
         # plane need the measured one, between the sampled points too.
         BRepLib.SameParameter_s(shape, self.tolerance, True)
+        # An edge without a curve on the plane keeps its tolerance there. One
+        # that leaves the plane by more than that takes the model resolution,
+        # which bounds the deviation measured above, and so do its vertices.
+        raised = BRep_Builder()
+        for edge in edges(shape):
+            if off_plane(edge) > BRep_Tool.Tolerance_s(edge):
+                raised.UpdateEdge(edge, self.tolerance)
+                ends = TopExp_Explorer(edge, TopAbs_VERTEX)
+                while ends.More():
+                    raised.UpdateVertex(TopoDS.Vertex_s(ends.Current()), self.tolerance)
+                    ends.Next()
         if any(BRep_Tool.Tolerance_s(edge) > self.tolerance for edge in edges(shape)):
             return None
         result = self._oriented_plane_face(face, loops, self.cq.Face(shape), wires)
@@ -3046,22 +3333,59 @@ class CadQueryConverter:
             # and the split leaves noise at the level of OCCT's default sewing
             # tolerance. A shell without a free edge in the source is sewn
             # once more at the resolution of the model; the same checks apply.
-            if (open_shell.code != "geometry.shell_open"
-                    or not self.tolerance > _DEFAULT_SEWING_TOLERANCE
-                    or not self._source_closes(faces)):
+            if open_shell.code != "geometry.shell_open" or not self._source_closes(faces):
+                raise
+            wider = []
+            if self.tolerance > _DEFAULT_SEWING_TOLERANCE:
+                wider.append((self.tolerance, "model_resolution"))
+            # Tolerant edges carry the tolerance the source saved with them,
+            # and the two faces of such an edge can differ by that much. When
+            # the edges left free are tolerant, the shell is sewn once more at
+            # their largest tolerance, and every face has to be kept.
+            bound = self._free_edge_tolerance(result)
+            if (bound is not None and max(self.tolerance, _DEFAULT_SEWING_TOLERANCE) < bound
+                    <= _TOLERANT_SEWING_LIMIT):
+                wider.append((bound, "tolerant_edges"))
+            if not wider:
                 raise
             first = self._sewn_faces[sewn_before:]
-            del self._sewn_faces[sewn_before:]
-            try:
-                components = self._closed_components(
-                    shell, faces, self._sew(built, tolerance=self.tolerance))
-            except Exception:
-                self._sewn_faces[sewn_before:] = first
-                raise open_shell from None
-            self.resewn_shells.append({
-                "shell": shell.index, "faces": len(faces), "tolerance_mm": self.tolerance,
-            })
-            return components
+            for tolerance, basis in wider:
+                del self._sewn_faces[sewn_before:]
+                try:
+                    sewn = self._sew(built, tolerance=tolerance)
+                    if basis == "tolerant_edges" and len(sewn.Faces()) != len(built):
+                        continue
+                    components = self._closed_components(shell, faces, sewn)
+                except Exception:
+                    continue
+                record = {"shell": shell.index, "faces": len(faces), "tolerance_mm": tolerance}
+                if basis != "model_resolution":
+                    record["basis"] = basis
+                self.resewn_shells.append(record)
+                return components
+            self._sewn_faces[sewn_before:] = first
+            raise open_shell from None
+
+    @staticmethod
+    def _free_edge_tolerance(result):
+        """Largest tolerance of the edges that one face of a sewn result uses; ``None`` without one."""
+        from OCP.BRep import BRep_Tool
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+        from OCP.TopExp import TopExp
+        from OCP.TopoDS import TopoDS
+        from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+        try:
+            uses = TopTools_IndexedDataMapOfShapeListOfShape()
+            TopExp.MapShapesAndAncestors_s(result.wrapped, TopAbs_EDGE, TopAbs_FACE, uses)
+            bound = None
+            for position in range(1, uses.Extent() + 1):
+                edge = TopoDS.Edge_s(uses.FindKey(position))
+                if uses.FindFromIndex(position).Extent() == 1 and not BRep_Tool.Degenerated_s(edge):
+                    tolerance = BRep_Tool.Tolerance_s(edge)
+                    bound = tolerance if bound is None else max(bound, tolerance)
+            return bound
+        except Exception:  # OCP raises unrelated Standard_* classes.
+            return None
 
     def _source_closes(self, faces) -> bool:
         """Whether no edge of the source faces is free: every coedge has a partner."""
