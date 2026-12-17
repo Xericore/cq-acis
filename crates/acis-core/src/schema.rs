@@ -74,13 +74,13 @@ pub(crate) fn edge_fields(
     let pattern = pattern(cursor, dialect)?;
     let start_vertex = cursor.reference()?;
     let start_parameter = if dialect.edge_has_parameters() {
-        Some(cursor.number()?)
+        cursor.optional_number()?
     } else {
         None
     };
     let end_vertex = cursor.reference()?;
     let end_parameter = if dialect.edge_has_parameters() {
-        Some(cursor.number()?)
+        cursor.optional_number()?
     } else {
         None
     };
@@ -623,6 +623,37 @@ mod tests {
             ),
             (Some(0.), Some(1.5), Some("unknown"))
         );
+        // A binary NaN parameter is absent (data before 500 in the binary
+        // layout); an infinity is refused, and text has no NaN.
+        let binary = Dialect::binary(AcisContainer::Sab, 600).unwrap();
+        let edge_values = |start: f64, end: f64| {
+            vec![
+                R(EntityRef(1)),
+                F(start),
+                R(EntityRef(2)),
+                F(end),
+                R(EntityRef(3)),
+                R(EntityRef(4)),
+                AcisValue::Bytes(vec![crate::values::FALSE_TAG]),
+                word("unknown"),
+            ]
+        };
+        let Some(Entity::Edge(edge)) =
+            decode(&raw("edge", edge_values(f64::NAN, f64::NAN)), &binary).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((edge.start_parameter, edge.end_parameter), (None, None));
+        let Some(Entity::Edge(edge)) =
+            decode(&raw("edge", edge_values(0., 1.5)), &binary).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((edge.start_parameter, edge.end_parameter), (Some(0.), Some(1.5)));
+        assert!(decode(&raw("edge", edge_values(f64::NAN, f64::INFINITY)), &binary).is_err());
+        let mut text_nan = five.clone();
+        text_nan[3] = F(f64::NAN);
+        assert!(decode(&raw("edge", text_nan), &text(700)).is_err());
         // Format 500 may end after the sense; format 600 may not.
         let short = raw("edge", five[..7].to_vec());
         assert!(decode(&short, &text(500)).unwrap().is_some());

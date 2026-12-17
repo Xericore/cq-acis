@@ -129,6 +129,24 @@ impl<'a> Cursor<'a> {
         })
     }
 
+    /// A number, or `None` for a binary NaN: ACIS data before 500 saves no
+    /// edge parameters, and a writer that converts it to the binary layout
+    /// fills their slots with NaN. The caller computes them from the vertices.
+    pub(crate) fn optional_number(&mut self) -> Result<Option<f64>, String> {
+        if self.form == Form::Binary {
+            if let Some(AcisValue::Float(value)) = self.peek() {
+                if value.is_nan() {
+                    self.pos += 1;
+                    return Ok(None);
+                }
+            }
+        }
+        self.number().map(Some).map_err(|_| match self.form {
+            Form::Binary => "expected finite double or NaN".into(),
+            Form::Text => "expected finite number".into(),
+        })
+    }
+
     pub(crate) fn next_is_number(&self) -> bool {
         self.peek()
             .is_some_and(|value| number(value, self.form).is_some())
