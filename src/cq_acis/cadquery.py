@@ -353,6 +353,9 @@ class CadQueryConverter:
         self._approximation_tolerances: dict[int, float] = {}
         self._approximation_closures: dict[int, tuple[int, int]] = {}
         self.subtype_failures: dict[int, str] = {}
+        # Partner edges split at a FixMissingSeam seam vertex (_seam_junctions), and refusals.
+        self.seam_junction_splits: list[dict] = []
+        self.seam_junction_refusals: list[dict] = []
         self._extension_native = None
         self._geometry_cache = {}
         self._topology_views = {}
@@ -3343,45 +3346,64 @@ class CadQueryConverter:
             raise CadQueryConversionError(
                 f"shell ${shell.index}: CadQuery could not sew the faces"
             ) from error
+        checks = len(self.shell_closure_checks)
         try:
             return self._closed_components(shell, faces, result)
         except CadQueryConversionError as open_shell:
-            # Repairing a face with stored fits can split one of its edges,
-            # and the split leaves noise at the level of OCCT's default sewing
-            # tolerance. A shell without a free edge in the source is sewn
-            # once more at the resolution of the model; the same checks apply.
-            if open_shell.code != "geometry.shell_open" or not self._source_closes(faces):
+            if open_shell.code != "geometry.shell_open":
                 raise
-            wider = []
-            if self.tolerance > _DEFAULT_SEWING_TOLERANCE:
-                wider.append((self.tolerance, "model_resolution"))
-            # Tolerant edges carry the tolerance the source saved with them,
-            # and the two faces of such an edge can differ by that much. When
-            # the edges left free are tolerant, the shell is sewn once more at
-            # their largest tolerance, and every face has to be kept.
-            bound = self._free_edge_tolerance(result)
-            if (bound is not None and max(self.tolerance, _DEFAULT_SEWING_TOLERANCE) < bound
-                    <= _TOLERANT_SEWING_LIMIT):
-                wider.append((bound, "tolerant_edges"))
-            if not wider:
-                raise
-            first = self._sewn_faces[sewn_before:]
-            for tolerance, basis in wider:
-                del self._sewn_faces[sewn_before:]
-                try:
-                    sewn = self._sew(built, tolerance=tolerance)
-                    if basis == "tolerant_edges" and len(sewn.Faces()) != len(built):
-                        continue
-                    components = self._closed_components(shell, faces, sewn)
-                except Exception:
+            components = self._resew(shell, faces, built, result, sewn_before)
+            if components is None:
+                # Fallback only, after sewing at every admitted tolerance left
+                # the shell open: split a partner edge at a FixMissingSeam seam
+                # vertex. A refusal (None) re-raises today's error unchanged.
+                from ._seam_junctions import split_seam_junctions
+                first = self._sewn_faces[sewn_before:]
+                components = split_seam_junctions(self, shell, faces, built, checks, sewn_before)
+                if components is None:
+                    self._sewn_faces[sewn_before:] = first
+            if components is None:
+                raise open_shell from None
+            return components
+
+    def _resew(self, shell, faces, built, result, sewn_before):
+        """The components of an open shell sewn once more at a wider admitted tolerance; ``None`` if none closes."""
+        # Repairing a face with stored fits can split one of its edges,
+        # and the split leaves noise at the level of OCCT's default sewing
+        # tolerance. A shell without a free edge in the source is sewn
+        # once more at the resolution of the model; the same checks apply.
+        if not self._source_closes(faces):
+            return None
+        wider = []
+        if self.tolerance > _DEFAULT_SEWING_TOLERANCE:
+            wider.append((self.tolerance, "model_resolution"))
+        # Tolerant edges carry the tolerance the source saved with them,
+        # and the two faces of such an edge can differ by that much. When
+        # the edges left free are tolerant, the shell is sewn once more at
+        # their largest tolerance, and every face has to be kept.
+        bound = self._free_edge_tolerance(result)
+        if (bound is not None and max(self.tolerance, _DEFAULT_SEWING_TOLERANCE) < bound
+                <= _TOLERANT_SEWING_LIMIT):
+            wider.append((bound, "tolerant_edges"))
+        if not wider:
+            return None
+        first = self._sewn_faces[sewn_before:]
+        for tolerance, basis in wider:
+            del self._sewn_faces[sewn_before:]
+            try:
+                sewn = self._sew(built, tolerance=tolerance)
+                if basis == "tolerant_edges" and len(sewn.Faces()) != len(built):
                     continue
-                record = {"shell": shell.index, "faces": len(faces), "tolerance_mm": tolerance}
-                if basis != "model_resolution":
-                    record["basis"] = basis
-                self.resewn_shells.append(record)
-                return components
-            self._sewn_faces[sewn_before:] = first
-            raise open_shell from None
+                components = self._closed_components(shell, faces, sewn)
+            except Exception:
+                continue
+            record = {"shell": shell.index, "faces": len(faces), "tolerance_mm": tolerance}
+            if basis != "model_resolution":
+                record["basis"] = basis
+            self.resewn_shells.append(record)
+            return components
+        self._sewn_faces[sewn_before:] = first
+        return None
 
     @staticmethod
     def _free_edge_tolerance(result):
