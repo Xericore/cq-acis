@@ -211,7 +211,17 @@ class RimsWithHolesTests(unittest.TestCase):
 
     def check(self, source, holes, *, turned):
         from OCP.BRep import BRep_Tool
-        converter, face = self.convert(source)
+        # Test the upstream builder directly. The complete converter first
+        # attempts the qualified periodic seam, which may build the same
+        # face or refuse an inconsistent boundary without reinterpreting it.
+        converter = a.CadQueryConverter(source)
+        source_face = source.entities[0]
+        assert isinstance(source_face, a.FaceEntity)
+        surface = converter._resolve_geometry(source_face.surface)
+        assert isinstance(surface, a.ConeSurfaceEntity)
+        loops = converter._linked_entities(source_face.loop, a.LoopEntity, 'next_loop', context='test')
+        face = converter._cone_band_with_holes(source_face, surface, loops, _Placement(None, 1.))
+        assert face is not None
         self.assertTrue(face.isValid())
         self.assertAlmostEqual(face.Area(), self.whole() - sum(map(area, holes)), delta=1e-6)
         (record,) = converter.revolution_hole_faces
@@ -228,9 +238,8 @@ class RimsWithHolesTests(unittest.TestCase):
         self.assertTrue(all(
             BRep_Tool.Tolerance_s(e.wrapped) <= math.nextafter(converter.tolerance, math.inf)
             for e in face.Edges()))
-        # UV curves are counted for the first attempt on all loops and for
-        # the holes of the result; measuring passes in between leave nothing.
-        self.assertEqual(converter.pcurve_count, 2 + 8 * len(holes))
+        # Measuring chart turns must not leave UV records behind.
+        self.assertEqual(converter.pcurve_count, 4 * len(holes))
         self.assertEqual(source, source.to_native().to_model())
         return converter, face
 

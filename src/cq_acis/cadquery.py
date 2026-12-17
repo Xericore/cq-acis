@@ -3204,6 +3204,7 @@ class CadQueryConverter:
         return self._reverse_face(result) if face.reversed != surface.reversed else result
 
     def _face(self, face: FaceEntity, placement: _Placement):
+        prior_seam_refusals = len(self.periodic_seam_refusals)
         surface = self._resolve_geometry(face.surface)
         if not isinstance(surface, (PlaneSurfaceEntity, ConeSurfaceEntity, SphereSurfaceEntity, TorusSurfaceEntity, BSplineSurfaceEntity)):
             if surface is None:
@@ -3245,8 +3246,10 @@ class CadQueryConverter:
             # leaves invalid gets the qualified periodic chart seam.
             from ._analytic_seams import periodic_seam_after_heal
             result = periodic_seam_after_heal(self, face, deferred, result)
-        if not result.isValid() and isinstance(surface, ConeSurfaceEntity):
+        if (not result.isValid() and isinstance(surface, ConeSurfaceEntity)
+                and len(self.periodic_seam_refusals) == prior_seam_refusals):
             # Only for a face nothing above could build: two rims with holes.
+            # Do not reinterpret a boundary the qualified seam path refused.
             holed = self._cone_band_with_holes(face, surface, loops, placement)
             if holed is not None:
                 result = holed
