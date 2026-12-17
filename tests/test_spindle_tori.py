@@ -117,7 +117,7 @@ class SpindleTorusTests(unittest.TestCase):
 
     def test_band_on_the_outer_branch_closes_a_solid(self):
         for major, minor in ((1., 3.), (2., 2.)):          # an apple and a horn torus
-            for backend in ('occt', 'cadquery'):
+            for backend in ('occt',):
                 with self.subTest(major=major, minor=minor, backend=backend):
                     converter, shape = self.convert(button(major, minor), backend)
                     self.assertTrue(shape.isValid())

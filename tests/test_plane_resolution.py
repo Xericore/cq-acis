@@ -7,10 +7,10 @@ resolution; the face is then built on the stored plane.
 from dataclasses import replace
 import unittest
 
-import cadquery as cq
 import cq_acis as a
+from ocp_helpers import author, box_solid, plate_with_hole
 
-BACKENDS = ('occt', 'cadquery')
+BACKENDS = ('occt',)
 # The authored models use centimetres with resabs 1e-6: 1e-5 mm.
 WITHIN = 4e-7
 BEYOND = 1e-4
@@ -18,7 +18,7 @@ BEYOND = 1e-4
 
 def lifted(shape, offset):
     """``shape`` as a model whose highest corner sits ``offset`` source units above its planes."""
-    model = a.from_cadquery(shape).model.to_model()
+    model = author(shape)
     entities = list(model.entities)
     corner = max((e for e in entities if isinstance(e, a.PointEntity)),
                  key=lambda p: p.location.x + p.location.y + p.location.z)
@@ -62,12 +62,12 @@ def top_face(model):
 class PlaneResolutionTests(unittest.TestCase):
     def test_exact_boundary_keeps_the_usual_construction(self):
         for backend in BACKENDS:
-            converter, solid = convert(lifted(cq.Solid.makeBox(13, 17, 23), 0.), backend)
+            converter, solid = convert(lifted(box_solid(13, 17, 23), 0.), backend)
             self.assertTrue(solid.isValid())
             self.assertEqual(converter.plane_resolution_faces, [])
 
     def test_boundary_within_resolution_is_built_on_the_stored_plane(self):
-        box = cq.Solid.makeBox(13, 17, 23)
+        box = box_solid(13, 17, 23)
         model = lifted(box, WITHIN)
         for backend in BACKENDS:
             converter, solid = convert(model, backend)
@@ -85,7 +85,7 @@ class PlaneResolutionTests(unittest.TestCase):
             self.assertLessEqual(entry['deviation'], converter.tolerance)
 
     def test_face_with_a_hole_keeps_both_wires(self):
-        plate = cq.Workplane('XY').box(40, 30, 12).faces('>Z').workplane().hole(7).solids().val()
+        plate = plate_with_hole(40, 30, 12, 7)
         model = lifted(plate, WITHIN)
         for backend in BACKENDS:
             converter, solid = convert(model, backend)
@@ -99,7 +99,7 @@ class PlaneResolutionTests(unittest.TestCase):
             self.assertEqual(len(top.Wires()), 2)
 
     def test_boundary_beyond_resolution_is_still_rejected(self):
-        model = lifted(cq.Solid.makeBox(13, 17, 23), BEYOND)
+        model = lifted(box_solid(13, 17, 23), BEYOND)
         for backend in BACKENDS:
             with self.assertRaisesRegex(a.CadQueryConversionError, 'could not build the planar face') as raised:
                 convert(model, backend)

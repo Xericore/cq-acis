@@ -10,6 +10,7 @@ from cq_acis import (
     CadQueryConverter, CadQueryConversionError, parse_sat_model, convert_model,
 )
 from cq_acis.cadquery import _Placement
+from ocp_helpers import face_normal_at
 
 
 def raw(i, name):
@@ -106,14 +107,14 @@ class M4AnalyticTests(unittest.TestCase):
         self.assertVector(t.evaluate(0,0),(5,0,0))
         self.assertVector(t.evaluate(0,math.pi),(3,0,0))
         self.assertVector(t.evaluate(2*math.pi,2*math.pi),(5,0,0))
-        shape=convert_model(single_surface(t))[0]
+        shape=convert_model(single_surface(t),backend='occt')[0]
         self.assertTrue(shape.isValid())
         self.assertAlmostEqual(shape.Area(),16*math.pi**2,places=6)
         self.assertAlmostEqual(shape.Volume(),8*math.pi**2,places=6)
         b=shape.BoundingBox()
         for actual,expected in zip((b.xmin,b.ymin,b.zmin,b.xmax,b.ymax,b.zmax),(-5,-5,-1,5,5,1)):
             self.assertAlmostEqual(actual,expected,places=6)
-        normal,point=shape.Faces()[0].normalAt(0,0)
+        normal,point=face_normal_at(shape.Faces()[0],0,0)
         self.assertGreater(normal.x, .999999)
 
     def test_finite_loopless_ranges_and_singular_tori_fail(self):

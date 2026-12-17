@@ -10,9 +10,9 @@ import math
 import unittest
 from unittest import mock
 
-import cadquery as cq
 import cq_acis as a
 import cq_acis.cadquery as module
+from ocp_helpers import author, centred_box
 from test_m4_topology import raw
 
 N = a.NULL_REF
@@ -28,7 +28,7 @@ def beside(offset):
     The edge keeps its own line, moved by ``offset`` source units along X: it
     leaves both of its vertices and the plane of one of its two faces.
     """
-    model = a.from_cadquery(cq.Workplane("XY").box(*SIZE)).model.to_model()
+    model = author(centred_box(*SIZE))
     entities = list(model.entities)
     corner = max((e for e in entities if isinstance(e, a.PointEntity)),
                  key=lambda p: p.location.x + p.location.y + p.location.z)

@@ -5,6 +5,7 @@ import unittest
 
 import cq_acis as a
 from cq_acis.cadquery import _Placement
+from ocp_helpers import edge_length
 
 N = a.NULL_REF
 
@@ -59,10 +60,10 @@ class TopologyTests(unittest.TestCase):
         end_point=a.PointEntity(raw(5,'point'),N,a.Vec3(0,1,0))
         co=a.CoedgeEntity(raw(6,'coedge'),N,a.EntityRef(6),a.EntityRef(6),N,a.EntityRef(1),False,N,N)
         entities=[curve,edge,tv,point,end,end_point,co]
-        converter=a.CadQueryConverter(model(entities))
+        converter=a.CadQueryConverter(model(entities),backend='occt')
         result=converter._edge(co,_Placement(None,1))
         self.assertTrue(result.isValid())
-        self.assertAlmostEqual(result.Length(),math.pi/2,delta=1e-6)
+        self.assertAlmostEqual(edge_length(result),math.pi/2,delta=1e-6)
         self.assertEqual(converter.tolerant_endpoints[0]['tolerance_mm'],1e-6)
         entities[3]=replace(point,location=a.Vec3(1.01,0,0))
         with self.assertRaises(a.CadQueryConversionError) as caught:

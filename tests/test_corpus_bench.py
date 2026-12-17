@@ -16,6 +16,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+if not (ROOT / "scripts" / "corpus_bench.py").is_file():
+    import pytest
+
+    pytest.skip("scripts/corpus_bench.py is not beside tests/ in this layout", allow_module_level=True)
+
 import corpus_bench  # noqa: E402
 
 OCP_AVAILABLE = importlib.util.find_spec("OCP") is not None

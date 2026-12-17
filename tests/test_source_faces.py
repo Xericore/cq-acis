@@ -2,8 +2,9 @@
 import dataclasses
 import unittest
 
-import cadquery as cq
 import cq_acis as a
+from cq_acis import _occt_shapes as occt
+from ocp_helpers import author, centred_box, centred_cylinder, make_box, plate_with_hole
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
 from OCP.TopAbs import TopAbs_FACE
@@ -11,11 +12,11 @@ from OCP.TopExp import TopExp
 from OCP.TopoDS import TopoDS
 from OCP.TopTools import TopTools_IndexedMapOfShape
 
-BACKENDS = ('occt', 'cadquery')
+BACKENDS = ('occt',)
 
 
 def plate():
-    return cq.Workplane('XY').box(40, 30, 12).faces('>Z').workplane().hole(7).solids().val()
+    return plate_with_hole(40, 30, 12, 7)
 
 
 def shifted(value, offset):
@@ -35,8 +36,8 @@ def shifted(value, offset):
 
 def hollow(outer, void):
     """The model of ``outer`` with the shell of ``void`` as a second shell of its lump."""
-    model = a.from_cadquery(outer).model.to_model()
-    inner = a.from_cadquery(void).model.to_model()
+    model = author(outer)
+    inner = author(void)
     offset = len(model.entities)
     entities = list(model.entities) + [shifted(e, offset) for e in inner.entities]
     lump = next(e for e in model.entities if isinstance(e, a.LumpEntity))
@@ -55,7 +56,7 @@ def faces_of(shape):
 
 class SourceFaceTests(unittest.TestCase):
     def test_every_face_names_its_source(self):
-        model = a.from_cadquery(plate()).model.to_model()
+        model = author(plate())
         body = next(e for e in model.entities if isinstance(e, a.BodyEntity))
         sources = {e.index: e for e in model.entities if isinstance(e, a.FaceEntity)}
         for backend in BACKENDS:
@@ -72,7 +73,7 @@ class SourceFaceTests(unittest.TestCase):
                 if isinstance(surface, a.PlaneSurfaceEntity):
                     self.assertEqual(kind, GeomAbs_Plane)
                     # the plane of the source face holds the centre of the converted one
-                    centre = cq.Face(face).Center()
+                    centre = occt.Face(face).Center()
                     offset = (centre.x / 10 - surface.origin.x) * surface.normal.x \
                         + (centre.y / 10 - surface.origin.y) * surface.normal.y \
                         + (centre.z / 10 - surface.origin.z) * surface.normal.z
@@ -84,8 +85,8 @@ class SourceFaceTests(unittest.TestCase):
     def test_faces_of_a_void_shell_keep_their_source(self):
         # Adding a void shell fixes orientations, which rebuilds the round
         # face of the void; the face still names its source.
-        box = cq.Workplane('XY').box(40, 30, 20).solids().val()
-        void = cq.Workplane('XY').cylinder(8, 5).solids().val()
+        box = centred_box(40, 30, 20)
+        void = centred_cylinder(8, 5)
         model, offset = hollow(box, void)
         body = next(e for e in model.entities if isinstance(e, a.BodyEntity))
         for backend in BACKENDS:
@@ -105,7 +106,7 @@ class SourceFaceTests(unittest.TestCase):
             self.assertIsInstance(model.entities[source.surface.index], a.ConeSurfaceEntity)
 
     def test_the_wrapped_shape_and_another_converter(self):
-        model = a.from_cadquery(plate()).model.to_model()
+        model = author(plate())
         body = next(e for e in model.entities if isinstance(e, a.BodyEntity))
         converter = a.CadQueryConverter(model, backend='occt')
         solid = converter.convert_body(body)
@@ -113,7 +114,7 @@ class SourceFaceTests(unittest.TestCase):
         # a shape that this converter did not build has no source faces
         other = a.CadQueryConverter(model, backend='occt')
         self.assertEqual(other.source_faces(solid), {})
-        self.assertEqual(converter.source_faces(cq.Solid.makeBox(1, 2, 3)), {})
+        self.assertEqual(converter.source_faces(make_box(1, 2, 3)), {})
 
 
 if __name__ == '__main__':

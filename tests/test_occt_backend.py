@@ -22,7 +22,6 @@ from cq_acis import (
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "corpus" / "data" / "ezdxf"
 OCP_AVAILABLE = importlib.util.find_spec("OCP") is not None
-CADQUERY_AVAILABLE = importlib.util.find_spec("cadquery") is not None
 
 if OCP_AVAILABLE:
     from OCP.BRepCheck import BRepCheck_Analyzer
@@ -138,26 +137,6 @@ class TestOcctConversion(unittest.TestCase):
             converter.workplane()
         self.assertEqual(convert_model(model, backend="occt")[0].Volume(), shapes[0].Volume())
 
-    @unittest.skipUnless(CADQUERY_AVAILABLE, "CadQuery is not installed")
-    def test_occt_and_cadquery_backends_agree(self) -> None:
-        for name, model in cube_models():
-            with self.subTest(name=name):
-                (occt_solid,) = convert_model(model, backend="occt")
-                (cq_solid,) = convert_model(model, backend="cadquery")
-                self.assertEqual(type(cq_solid).__module__.split(".")[0], "cadquery")
-                self.assertAlmostEqual(occt_solid.Volume(), cq_solid.Volume(), places=6)
-                self.assertAlmostEqual(occt_solid.Area(), cq_solid.Area(), places=6)
-                for accessor in ("Faces", "Edges", "Vertices"):
-                    self.assertEqual(
-                        len(getattr(occt_solid, accessor)()), len(getattr(cq_solid, accessor)())
-                    )
-                occt_bounds, cq_bounds = occt_solid.BoundingBox(), cq_solid.BoundingBox()
-                for axis in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax"):
-                    self.assertAlmostEqual(getattr(occt_bounds, axis), getattr(cq_bounds, axis), places=6)
-                self.assertEqual(occt_solid.isValid(), cq_solid.isValid())
-                # The same OCCT object can be re-wrapped by either backend.
-                self.assertIsInstance(occt.Shape.cast(cq_solid.wrapped), occt.Solid)
-
 
 @unittest.skipUnless(OCP_AVAILABLE, "OCP is not installed")
 class TestOcctShapeWrappers(unittest.TestCase):
@@ -187,10 +166,6 @@ class TestOcctShapeWrappers(unittest.TestCase):
         self.assertEqual(len(sphere.Faces()), 1)
         self.assertEqual(len(sphere.Faces()[0].Edges()), 1)
         self.assertEqual(len(sphere.Vertices()), 2)
-        if CADQUERY_AVAILABLE:
-            import cadquery as cq
-
-            self.assertEqual(len(cq.Shape.cast(sphere.wrapped).Edges()), 1)
 
     def test_mass_properties_bounds_and_vertex_points(self) -> None:
         box = self.box()

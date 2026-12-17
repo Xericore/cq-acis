@@ -35,7 +35,6 @@ from cq_acis import (
     convert_model,
     convert_sat_model,
     parse_sat_model,
-    to_cadquery,
 )
 
 
@@ -216,7 +215,7 @@ class TestSharedModel(unittest.TestCase):
                 SourceSpan(*args)
 
 
-@unittest.skipUnless(importlib.util.find_spec("cadquery"), "CadQuery is not installed")
+@unittest.skipUnless(importlib.util.find_spec("OCP"), "OCP is not installed")
 class TestSharedModelConversion(unittest.TestCase):
     def test_undecoded_body_cannot_silently_become_an_empty_result(self):
         model = AcisModel(
@@ -224,7 +223,7 @@ class TestSharedModelConversion(unittest.TestCase):
             (RawEntity(0, "body", NULL_REF, 321, raw_data=b"\xff"),),
         )
         with self.assertRaisesRegex(CadQueryConversionError, "not been decoded"):
-            convert_model(model)
+            convert_model(model, backend="occt")
 
     def test_record_free_tetrahedron_has_expected_geometry_and_units(self):
         for scale in (1.0, 25.4):
@@ -232,11 +231,11 @@ class TestSharedModelConversion(unittest.TestCase):
                 model = tetrahedron_model(scale)
                 self.assertTrue(all(e.raw.record is None for e in model.entities))
                 self.assertFalse(hasattr(model, "graph"))
-                converter = CadQueryConverter(model)
+                converter = CadQueryConverter(model, backend="occt")
                 self.assertAlmostEqual(converter.tolerance, 1e-7 * scale)
                 for shapes in (
-                    converter.convert(), convert_model(model),
-                    convert_sat_model(model), tuple(to_cadquery(model).vals()),
+                    converter.convert(), convert_model(model, backend="occt"),
+                    convert_sat_model(model, backend="occt"),
                 ):
                     self.assertEqual(len(shapes), 1)
                     shape = shapes[0]
@@ -261,7 +260,7 @@ class TestSharedModelConversion(unittest.TestCase):
         diagnostic = AcisDiagnostic("geometry.unsupported", "Unknown surface", 19)
         model = replace(model, entities=tuple(entities), diagnostics=(diagnostic,))
         with self.assertRaisesRegex(CadQueryConversionError, "vendor-surface"):
-            convert_model(model)
+            convert_model(model, backend="occt")
         self.assertIs(model.resolve(19), unsupported)
         self.assertEqual(model.diagnostics, (diagnostic,))
 

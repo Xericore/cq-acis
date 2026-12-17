@@ -14,6 +14,7 @@ from cq_acis._supported_curves import (
     rational_plane_parameterization,
     deviation,
 )
+from ocp_helpers import edge_length
 from test_m4_topology import model, raw
 from test_tolerant_trims import polygon_face, surface_values
 
@@ -443,10 +444,10 @@ class TolerantPointTests(unittest.TestCase):
         from OCP.BRepAdaptor import BRepAdaptor_Curve
 
         source = self.line()
-        c = a.CadQueryConverter(source)
+        c = a.CadQueryConverter(source, backend='occt')
         shape = c._edge(source.entities[3], _Placement(None, 1.0))
         ad = BRepAdaptor_Curve(shape.wrapped)
-        self.assertAlmostEqual(shape.Length(), 1.1, places=12)
+        self.assertAlmostEqual(edge_length(shape), 1.1, places=12)
         self.assertAlmostEqual(ad.Value(ad.LastParameter()).X(), 1.5, places=12)
         self.assertEqual(source.entities[4].end_parameter, 1.0)
         self.assertEqual(c.tolerant_line_trims[0]["saved_interval"], (0.0, 1.0))

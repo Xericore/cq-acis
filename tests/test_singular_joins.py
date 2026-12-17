@@ -114,7 +114,7 @@ def octant(spherical=None):
 
 class SingularJoinTests(unittest.TestCase):
     def test_trims_through_a_sphere_pole_close_with_a_degenerated_edge(self):
-        for backend in ('occt', 'cadquery'):
+        for backend in ('occt',):
             with self.subTest(backend=backend):
                 model = octant()
                 converter = a.CadQueryConverter(model, backend=backend)
