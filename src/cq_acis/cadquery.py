@@ -244,7 +244,7 @@ def _load_occt_shapes():
 BACKENDS = ("auto", "cadquery", "occt")
 # Boundaries of a face on a stored fit are accepted within this multiple of
 # the fit tolerance saved with it (plus the model tolerance).
-_STORED_FIT_MARGIN = 2.0
+_STORED_FIT_MARGIN = 3.0
 # OCCT's BRepBuilderAPI_Sewing sews at this tolerance (mm) unless told otherwise.
 _DEFAULT_SEWING_TOLERANCE = 1.0e-6
 # Largest tolerance (mm) of tolerant edges at which an open shell is sewn again.
@@ -290,9 +290,15 @@ class CadQueryConverter:
     ``TopoDS_Shape``) without importing CadQuery, and ``"auto"`` (default) uses
     CadQuery when installed and OCCT otherwise. The geometry that is accepted
     and the checks that are applied do not depend on the backend.
+
+    ``stored_fit_margin`` scales only the allowance for trims on or of a stored fit.
+    Larger values opt into approximate geometry; exact trims keep their usual checks.
     """
 
-    def __init__(self, model: AcisModelView, *, backend: str = "auto"):
+    def __init__(self, model: AcisModelView, *, backend: str = "auto", stored_fit_margin: float = _STORED_FIT_MARGIN):
+        if type(stored_fit_margin) not in (int, float) or not 0.0 < stored_fit_margin <= 64.0:
+            raise ValueError("stored_fit_margin must be a finite number in (0, 64]")
+        self._stored_fit_margin = stored_fit_margin
         # CadQuery walks the same references repeatedly. Materialize the Python
         # view once instead of copying native entity fields on every lookup.
         if isinstance(model, NativeModel):
@@ -313,6 +319,7 @@ class CadQueryConverter:
         self.cylinder_slit_faces: list[dict] = []
         self.shell_closure_checks: list[dict] = []
         self.tolerant_endpoints: list[dict] = []
+        self.edge_vertex_seats: list[dict] = []  # see _seat_edge_vertices
         self.tolerant_boundaries: list[dict] = []
         self.bounded_surface_faces: list[dict] = []
         self.saved_pcurves: list[dict] = []
@@ -701,6 +708,7 @@ class CadQueryConverter:
             if not builder.IsDone():
                 raise CadQueryConversionError("tolerant source line construction failed")
             result = self.cq.Edge(builder.Edge())
+            self._seat_edge_vertices(result, edge, placement)  # saved lines between plain vertices
             return self._reverse_edge(result) if edge.reversed ^ coedge.reversed else result
         start = self._vertex_point(
             edge.start_vertex, placement, context=f"edge ${edge.index} start"
@@ -824,11 +832,44 @@ class CadQueryConverter:
             raise CadQueryConversionError(
                 f"edge ${edge.index}: CadQuery could not build the circle arc"
             ) from error
+        self._seat_edge_vertices(result, edge, placement)
         if reverse_for_edge:
             result = self._reverse_edge(result)
         if coedge.reversed:
             result = self._reverse_edge(result)
         return result
+
+    def _seat_edge_vertices(self, result, edge: EdgeEntity, placement: _Placement) -> None:
+        """Put an analytic edge's OCCT vertex on its plain source vertex when the edge built from the saved
+        parameters ends more than OCCT's confusion (1e-7) but no more than the model resolution
+        (``self.tolerance``, resabs) from it. The vertex tolerance becomes that gap, so the edge's own end stays
+        inside it; neighbours that share the source vertex then meet within OCCT's tolerance and the loop closes.
+        The curve and the parameters are unchanged; a larger gap is left alone (the loop stays open and the
+        conversion fails as before). Tolerant source vertices are placed by ``_place_tolerant_vertices``.
+        """
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.Precision import Precision
+        from OCP.gp import gp_Pnt
+
+        confusion = Precision.Confusion_s()
+        references = (edge.start_vertex, edge.end_vertex)
+        seated = set()
+        for vertex in result.Vertices():
+            actual = Vec3(*vertex.Center().toTuple())
+            targets = [(reference, placement.point_vector(self._vertex_location(
+                reference, context=f"edge ${edge.index} arc vertex"))) for reference in references]
+            reference, target = min(targets, key=lambda item: (item[1] - actual).magnitude)
+            gap = (target - actual).magnitude
+            if (not math.isfinite(gap) or gap <= confusion or gap > self.tolerance or reference.index in seated
+                    or isinstance(self.model.resolve(reference), RawEntity)):
+                continue
+            limit = min(self.tolerance, max(gap + 64 * math.ulp(max(1., abs(target.x), abs(target.y), abs(target.z))),
+                                            BRep_Tool.Tolerance_s(vertex.wrapped)))
+            BRep_Builder().UpdateVertex(vertex.wrapped, gp_Pnt(target.x, target.y, target.z), limit)
+            seated.add(reference.index)
+            self.edge_vertex_seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": gap,
+                                          "tolerance_mm": limit, "method": "seat edge vertex on source vertex "
+                                          "within model resolution; curve and parameters unchanged"})
 
     def _edge(self, coedge: CoedgeEntity, placement: _Placement):
         if coedge.raw.type_name == "tcoedge-coedge":
@@ -1338,6 +1379,9 @@ class CadQueryConverter:
             mults.SetValue(i, mult)
         return Geom2d_BSplineCurve(poles, knots, mults, view.degree, False), view
 
+    def _stored_fit_limit(self, allowance: float) -> float:
+        return self.tolerance + allowance * self._stored_fit_margin
+
     def _saved_pcurve_tolerance(self, coedge, saved, placement):
         """Observed ASM 22700 TEDGE allowance, scoped to a checked saved pcurve.
 
@@ -1549,7 +1593,7 @@ class CadQueryConverter:
                 if allowance:
                     # The saved fit tolerance is the modeller's own estimate; an
                     # exact boundary may sit slightly further from the fit.
-                    limit = max(limit, self.tolerance + allowance * _STORED_FIT_MARGIN)
+                    limit = max(limit, self._stored_fit_limit(allowance))
                     if not check.IsDone() or not math.isfinite(check.MaxDistance()) or check.MaxDistance() > limit:
                         # OCCT's projector can fail on a fitted curve or support
                         # (a seam crossing, a slightly off-surface curve). Sample
