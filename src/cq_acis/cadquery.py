@@ -356,6 +356,10 @@ class CadQueryConverter:
         # Partner edges split at a FixMissingSeam seam vertex (_seam_junctions), and refusals.
         self.seam_junction_splits: list[dict] = []
         self.seam_junction_refusals: list[dict] = []
+        # Shells split at a > 2-coedge source edge into body-consistent solids
+        # (_nonmanifold_split), and refusals.
+        self.nonmanifold_splits: list[dict] = []
+        self.nonmanifold_split_refusals: list[dict] = []
         self._extension_native = None
         self._geometry_cache = {}
         self._topology_views = {}
@@ -3339,6 +3343,14 @@ class CadQueryConverter:
         sewn_before = len(self._sewn_faces)
         try:
             built = [(face.index, self._face(face, placement)) for face in faces]
+            # Only a shell with a source edge of more than 2 coedges is split, before
+            # sewing; a refusal (None) continues on the sewing path unchanged (_nonmanifold_split).
+            from ._nonmanifold_split import nonmanifold_rings, split_nonmanifold_shell
+            rings = nonmanifold_rings(self, faces)
+            if rings:
+                components = split_nonmanifold_shell(self, shell, faces, [face for _, face in built], rings)
+                if components is not None:
+                    return components
             result = self._sew(built)
         except CadQueryConversionError:
             raise
