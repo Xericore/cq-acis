@@ -315,6 +315,9 @@ class CadQueryConverter:
         self.periodic_patch_faces: list[dict] = []
         self.revolution_hole_faces: list[dict] = []
         self.periodic_seam_refusals: list[dict] = []
+        # Sphere faces rebuilt on a qualified chart of the same sphere (_sphere_charts), and refusals.
+        self.sphere_chart_faces: list[dict] = []
+        self.sphere_chart_refusals: list[dict] = []
         self._deferred_periodic_seams: dict[int, dict] = {}
         self.cylinder_slit_faces: list[dict] = []
         self.shell_closure_checks: list[dict] = []
@@ -552,33 +555,73 @@ class CadQueryConverter:
         record = saved_vertex_bound(self, reference, placement)
         return self.tolerance if record is None else record["tolerance_mm"]
 
-    def _place_tolerant_vertices(self, shape, edge, placement, within_resolution=False) -> None:
+    def _place_tolerant_vertices(self, shape, edge, placement, within_resolution=False, own_bounds=None) -> None:
         """Put the ends of an edge on their tolerant source points, within the checked bounds.
 
         With ``within_resolution`` an end that is closer to its source point
         than the model resolution is put on it as well, when OCCT would not
-        take the two for one point.
+        take the two for one point. ``own_bounds`` are the saved own
+        tolerances of the edge's vertices (``_own_vertex_bounds``); an end
+        seated within one of them is recorded in ``edge_vertex_seats`` with
+        that bound and the seated point.
         """
-        from OCP.BRep import BRep_Builder
+        from OCP.BRep import BRep_Builder, BRep_Tool
         from OCP.gp import gp_Pnt
+        own_bounds = own_bounds or {}
         references = (edge.start_vertex, edge.end_vertex)
         targets = [(placement.point_vector(self._vertex_location(v, context="tolerant source vertex")),
-                    self._vertex_bound(v, placement)) for v in references]
+                    max(self._vertex_bound(v, placement), own_bounds.get(v.index, 0.0)), v) for v in references]
         vertices = shape.Vertices()
         closed = edge.start_vertex.index == edge.end_vertex.index
         if len(vertices) != (1 if closed else 2) or (
                 not closed and (targets[0][0] - targets[1][0]).magnitude <= 2 * max(t[1] for t in targets)):
             raise CadQueryConversionError("ambiguous tolerant endpoint pairing", code="geometry.tolerant_endpoint_mismatch")
         builder = BRep_Builder()
+        seats = []
         for vertex in vertices:
             point = Vec3(*vertex.Center().toTuple())
-            target, bound = min(targets, key=lambda item: (item[0] - point).magnitude)
+            target, bound, reference = min(targets, key=lambda item: (item[0] - point).magnitude)
             distance = (target - point).magnitude
             if distance > bound:
                 raise CadQueryConversionError("tolerant endpoint exceeds its checked bound",
                                               code="geometry.tolerant_endpoint_mismatch")
-            if bound > self.tolerance or (within_resolution and distance > _VERTEX_PRECISION):
+            own = own_bounds.get(reference.index)
+            if own is not None and own == bound and distance > self.tolerance:
+                # Seated within the vertex's own saved tolerance: the vertex
+                # tolerance covers the curve's own end and no more.
+                limit = min(bound, max(distance + 64 * math.ulp(max(1., abs(target.x), abs(target.y),
+                                                                     abs(target.z))),
+                                       BRep_Tool.Tolerance_s(vertex.wrapped)))
+                builder.UpdateVertex(vertex.wrapped, gp_Pnt(target.x, target.y, target.z), limit)
+                seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": distance,
+                              "tolerance_mm": limit, "bound_mm": bound, "point_mm": [target.x, target.y, target.z],
+                              "method": "seat edge vertex on its tolerant source vertex within that "
+                              "vertex's own saved tolerance; curve and parameters unchanged"})
+            elif bound > self.tolerance or (within_resolution and distance > _VERTEX_PRECISION):
                 builder.UpdateVertex(vertex.wrapped, gp_Pnt(target.x, target.y, target.z), bound)
+                if bound <= self.tolerance:
+                    seats.append({"edge": edge.index, "vertex": reference.index, "gap_mm": distance,
+                                  "tolerance_mm": bound, "method": "seat edge vertex on tolerant source vertex "
+                                  "within model resolution; curve and parameters unchanged"})
+        self.edge_vertex_seats.extend(seats)
+
+    def _own_vertex_bounds(self, edge, coedge, curve, placement) -> dict:
+        """{vertex index: saved own tolerance in mm} of the tolerant vertices of an ordinary line or arc.
+
+        Only an ordinary edge and coedge on an explicit line or ellipse may end
+        within the own saved tolerance of a tolerant vertex (``own_tolerance``);
+        a tolerant edge or coedge, and every other vertex, keep their bounds.
+        """
+        if (edge.raw.type_name != "edge" or coedge.raw.type_name != "coedge"
+                or not isinstance(curve, (StraightCurveEntity, EllipseCurveEntity))):
+            return {}
+        from ._tolerant_vertices import own_tolerance
+        bounds = {}
+        for reference in (edge.start_vertex, edge.end_vertex):
+            bound = own_tolerance(self, reference, placement)
+            if bound is not None:
+                bounds[reference.index] = bound
+        return bounds
 
     def _linked_entities(
         self,
@@ -904,14 +947,16 @@ class CadQueryConverter:
             if tolerant:
                 try:
                     deviation = self._check_tolerant_boundary(edge, coedge, curve, placement)
+                    own = self._own_vertex_bounds(edge, coedge, curve, placement)
                     if deviation > self.tolerance:
-                        self._place_tolerant_vertices(result, edge, placement)
+                        self._place_tolerant_vertices(result, edge, placement, own_bounds=own)
                     elif deviation > _VERTEX_PRECISION:
                         # The ends are within the model resolution of their
                         # vertices, and still apart for OCCT: the edges that
                         # meet there would not join into a wire.
                         try:
-                            self._place_tolerant_vertices(result, edge, placement, within_resolution=True)
+                            self._place_tolerant_vertices(result, edge, placement, within_resolution=True,
+                                                          own_bounds=own)
                         except CadQueryConversionError:
                             pass
                 except CadQueryConversionError as error:
@@ -951,10 +996,13 @@ class CadQueryConverter:
 
         Model resabs applies by default. A local endpoint bound requires an
         independently checked inline representation and its shared TEDGE.
+        An ordinary line or arc may end within the own saved tolerance of a
+        tolerant vertex at that end (``own_tolerance``), never an edge's.
         Face-support UV checks remain separate.
         """
         from .extensions import TolerantCoedge
         tolerance = self.tolerance if endpoint_bound is None else endpoint_bound
+        vertex_bounds = {} if endpoint_bound is not None else self._own_vertex_bounds(edge, coedge, curve, placement)
         if not isinstance(curve, (StraightCurveEntity, EllipseCurveEntity, BSplineCurveEntity)):
             raise CadQueryConversionError(
                 f"edge ${edge.index}: tolerant boundary needs an explicit line, ellipse or spline",
@@ -977,7 +1025,8 @@ class CadQueryConverter:
         expected = [placement.point_vector(self._vertex_location(v, context="tolerant boundary"))
                     for v in vertices]
         # A tolerant vertex on tolerant edges carries its own checked bound.
-        limits = [max(tolerance, self._vertex_bound(v, placement)) for v in vertices]
+        limits = [max(tolerance, self._vertex_bound(v, placement), vertex_bounds.get(v.index, 0.0))
+                  for v in vertices]
         deviations = []
 
         def check(parameter, point, tolerance):
@@ -996,7 +1045,8 @@ class CadQueryConverter:
             if not math.isfinite(deviation) or deviation > tolerance:
                 raise CadQueryConversionError(
                     f"edge ${edge.index}: tolerant boundary disagrees with saved vertex "
-                    f"({deviation:.9g} mm; model tolerance {self.tolerance:.9g} mm)",
+                    f"({deviation:.9g} mm; model tolerance {self.tolerance:.9g} mm"
+                    + (f", vertex tolerance {tolerance:.9g} mm)" if tolerance > self.tolerance else ")"),
                     code="geometry.tolerant_endpoint_mismatch")
             deviations.append(deviation)
 
@@ -1020,13 +1070,17 @@ class CadQueryConverter:
                 sign *= -1
             for parameter, point, limit in zip(view.parameter_interval, expected, limits):
                 check(sign * parameter, point, limit)
-        self.tolerant_boundaries.append({
+        record = {
             "edge": edge.index, "coedge": coedge.index, "curve": curve.index,
             "max_endpoint_deviation_mm": max(deviations), "tolerance_mm": max(limits),
             "method": ("validated inline support and source TEDGE endpoint bound" if endpoint_bound is not None
                        else "saved 3D curve and oriented endpoints" if max(limits) <= self.tolerance
                        else "saved 3D curve, oriented endpoints and checked tolerant vertex bounds"),
-        })
+        }
+        if vertex_bounds:
+            record.update(vertex_bounds_mm=vertex_bounds, method="saved 3D curve and oriented endpoints; an end at a "
+                          "tolerant vertex within that vertex's own saved tolerance")
+        self.tolerant_boundaries.append(record)
         return max(deviations)
 
     def _unsaved_spline_interval(self, edge, curve, placement):
@@ -3304,6 +3358,10 @@ class CadQueryConverter:
             holed = self._cone_band_with_holes(face, surface, loops, placement)
             if holed is not None:
                 result = holed
+        if not result.isValid() and isinstance(surface, SphereSurfaceEntity) and loops:
+            # Fallback only: a sphere face the default chart leaves invalid (_sphere_charts).
+            from ._sphere_charts import sphere_face_on_qualified_chart
+            result = sphere_face_on_qualified_chart(self, face, surface, loops, placement, result)
         if not result.isValid():
             raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
         chart = self._spindle_charts.pop(face.index, None)

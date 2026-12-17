@@ -5,6 +5,29 @@ import math
 from .extensions import TolerantVertex
 from .model import BSplineCurveEntity, EdgeEntity, EllipseCurveEntity, RawEntity, StraightCurveEntity, Vec3
 
+# The save version whose tolerant vertices were observed to save only their own tolerance.
+OWN_TOLERANCE_VERSION = 22300
+
+
+def own_tolerance(converter, reference, placement):
+    """The saved tolerance (mm) of a tolerant vertex that records only its own tolerance, else None.
+
+    Only the (-1, -1, tol) scalar profile of ASM 22300, where it was observed, is read: both leading scalars
+    unspecified and a finite tolerance above the model resolution, under a similarity placement. The incident
+    edges' tolerances are never consulted. Every other profile and save version keeps its own rule
+    (``saved_vertex_bound``: there an unset inner scalar must tightly enclose the measured ends).
+    """
+    if (converter.model.metadata.save_version != OWN_TOLERANCE_VERSION or not placement.preserves_circles
+            or not isinstance(converter.model.resolve(reference), RawEntity)):
+        return None
+    vertex = converter._tolerant_view(reference, context="vertex tolerance")
+    if not isinstance(vertex, TolerantVertex) or tuple(vertex.saved_scalars[:2]) != (-1.0, -1.0):
+        return None
+    tolerance = vertex.saved_scalars[2] * placement.vector(Vec3(1, 0, 0)).magnitude
+    if not math.isfinite(tolerance) or tolerance <= converter.tolerance:
+        return None
+    return tolerance
+
 
 def endpoint_envelope(converter, reference, placement):
     """Qualify a saved envelope against the complete incident source-edge star.
