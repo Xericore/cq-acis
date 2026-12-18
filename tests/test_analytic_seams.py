@@ -85,6 +85,29 @@ class CylinderSeamTests(unittest.TestCase):
         from OCP.BRep import BRep_Tool
         from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
+        converter, entries, face = self.mitred_face()
+        self.assertTrue(face.isValid())
+        (seam,) = (edge for edge in face.Edges() if BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped))
+        for vertex in face.Vertices():
+            if any(math.dist(vertex.toTuple(), (p.location.x, p.location.y, p.location.z)) <= converter.tolerance
+                   for p in entries if isinstance(p, a.PointEntity)):
+                distance = BRepExtrema_DistShapeShape(vertex.wrapped, seam.wrapped)
+                self.assertTrue(distance.IsDone())
+                self.assertGreater(distance.Value(), converter.tolerance)
+
+    def test_mitred_face_keeps_the_default_cut_when_the_chart_seam_refuses(self):
+        from unittest import mock
+        from cq_acis import _analytic_seams
+
+        with mock.patch.object(_analytic_seams, 'periodic_seam_face', return_value=None) as chart:
+            converter, _, face = self.mitred_face()
+        chart.assert_called_once()
+        self.assertTrue(face.isValid())
+        self.assertAlmostEqual(face.Area(), self.mitred_face()[2].Area(), delta=1e-6)
+        (record,) = converter.periodic_seam_faces
+        self.assertTrue(record['elliptic_sections'])
+
+    def mitred_face(self):
         # A half-ellipse intersects the chart cut at a joint in the rim.
         model = stepped_cylinder(0., math.pi, split_base=True)
         entries = list(model.entities)
@@ -116,15 +139,7 @@ class CylinderSeamTests(unittest.TestCase):
         converter = a.CadQueryConverter(replace(model, entities=tuple(entries)), backend='occt')
         source = entries[0]
         assert isinstance(source, a.FaceEntity)
-        face = converter._face(source, _Placement(None, 1.))
-        self.assertTrue(face.isValid())
-        (seam,) = (edge for edge in face.Edges() if BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped))
-        for vertex in face.Vertices():
-            if any(math.dist(vertex.toTuple(), (p.location.x, p.location.y, p.location.z)) <= converter.tolerance
-                   for p in entries if isinstance(p, a.PointEntity)):
-                distance = BRepExtrema_DistShapeShape(vertex.wrapped, seam.wrapped)
-                self.assertTrue(distance.IsDone())
-                self.assertGreater(distance.Value(), converter.tolerance)
+        return converter, entries, converter._face(source, _Placement(None, 1.))
 
     def test_step_area_and_all_source_vertices_survive_chart_seam(self):
         from OCP.BRep import BRep_Tool

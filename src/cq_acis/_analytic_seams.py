@@ -17,7 +17,6 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     """
     from OCP.BRep import BRep_Tool
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.Geom import Geom_Circle, Geom_Line, Geom_Ellipse, Geom_CylindricalSurface
     from OCP.Geom2d import Geom2d_Line
     from OCP.ShapeFix import ShapeFix_Face
@@ -111,7 +110,8 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     # junction: the face stays valid, but its tessellation overlaps the
     # neighbouring face there (an edge used three times, inverted triangles).
     # Trial on a copy, so a rejected cut leaves the input wires unchanged, and
-    # put such a seam clear of every source vertex instead.
+    # put such a seam clear of every source vertex instead. When the chart seam
+    # refuses the face, the valid default cut is kept.
     curves_by_use = {co.index: edge.curve.index for co, edge in zip(coedges, source_edges)}
     split_section = any(len(rim) > 1 and len({curves_by_use[co.index] for co in rim}) == 1 for rim in rims)
     check_cut = mitred_rims and (all(len(rim) > 1 for rim in rims) or split_section)
@@ -123,14 +123,10 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     if not fixer.FixMissingSeam():
         return None
     result = converter.cq.Face(fixer.Face())
-    if check_cut:
-        for edge in result.Edges():
-            if BRep_Tool.IsClosed_s(edge.wrapped, result.wrapped):
-                for wire in wires:
-                    for vertex in wire.Vertices():
-                        distance = BRepExtrema_DistShapeShape(vertex.wrapped, edge.wrapped)
-                        if not distance.IsDone() or distance.Value() <= converter.tolerance:
-                            return periodic_seam_face(converter, face, loops, wires, geometry, placement)
+    if check_cut and _seam_on_a_vertex(converter, result, wires):
+        rerouted = periodic_seam_face(converter, face, loops, wires, geometry, placement)
+        if rerouted is not None:
+            return rerouted
     # FixMissingSeam may reverse every wire to give the chart its natural
     # orientation. Restore the source's whole-face sense before checking each
     # physical use; a mixture of changed senses is never accepted.
@@ -162,6 +158,20 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         elliptic_sections=elliptic_sections, source_sense_restored=restored,
         fitted_uv_curves=fitted, **proof))
     return result
+
+
+def _seam_on_a_vertex(converter, result, wires) -> bool:
+    """Whether a seam edge of ``result`` passes within the tolerance of a source vertex."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    for edge in result.Edges():
+        if BRep_Tool.IsClosed_s(edge.wrapped, result.wrapped):
+            for wire in wires:
+                for vertex in wire.Vertices():
+                    distance = BRepExtrema_DistShapeShape(vertex.wrapped, edge.wrapped)
+                    if not distance.IsDone() or distance.Value() <= converter.tolerance:
+                        return True
+    return False
 
 
 def _straight_in_chart(pcurve, first, last, angle_slack, length_slack) -> bool:
