@@ -16,10 +16,13 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     sections. Both boundaries must wind once, in opposite directions.
     """
     from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.Geom import Geom_Circle, Geom_Line, Geom_Ellipse, Geom_CylindricalSurface
     from OCP.Geom2d import Geom2d_Line
     from OCP.ShapeFix import ShapeFix_Face
     from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS
     from .cadquery import CadQueryConversionError
     from .model import EdgeEntity, EllipseCurveEntity, StraightCurveEntity, VertexEntity
 
@@ -29,15 +32,17 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     if len(loops) != 2 or len(wires) != 2:
         return None
     source_surface = converter._resolve_geometry(face.surface)
-    coedges = [co for loop in loops for co in converter._coedges(loop)]
+    rims = [converter._coedges(loop) for loop in loops]
+    coedges = [co for rim in rims for co in rim]
     if any(co.raw.type_name != 'coedge' or not co.pcurve.is_null for co in coedges):
         return None
     source_edges = [converter.model.resolve(co.edge) for co in coedges]
     if any(not isinstance(e, EdgeEntity) or e.raw.type_name != 'edge' for e in source_edges):
         return None
     curves = [converter._resolve_geometry(edge.curve) for edge in source_edges]
-    elliptic_sections = elliptic_sections or any(
+    mitred_rims = not elliptic_sections and any(
         isinstance(curve, EllipseCurveEntity) and not curve.is_circle() for curve in curves)
+    elliptic_sections = elliptic_sections or mitred_rims
     saved_ranges = (source_surface.u_range, source_surface.v_range)
     if elliptic_sections:
         saved_ranges += (source_surface.profile_range,)
@@ -101,12 +106,31 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
             return None
         raise CadQueryConversionError('cylinder boundary windings have inconsistent senses',
                                       code='geometry.boundary_orientation')
-    fixer = ShapeFix_Face(original.wrapped)
+    # When both rims of a mitred cylinder are segmented, or a single section is
+    # split across several trims, the default cut can land on a physical rim
+    # junction: the face stays valid, but its tessellation overlaps the
+    # neighbouring face there (an edge used three times, inverted triangles).
+    # Trial on a copy, so a rejected cut leaves the input wires unchanged, and
+    # put such a seam clear of every source vertex instead.
+    curves_by_use = {co.index: edge.curve.index for co, edge in zip(coedges, source_edges)}
+    split_section = any(len(rim) > 1 and len({curves_by_use[co.index] for co in rim}) == 1 for rim in rims)
+    check_cut = mitred_rims and (all(len(rim) > 1 for rim in rims) or split_section)
+    shape = (TopoDS.Face_s(BRepBuilderAPI_Copy(original.wrapped, False, False).Shape())
+             if check_cut else original.wrapped)
+    fixer = ShapeFix_Face(shape)
     fixer.SetPrecision(converter.tolerance)
     fixer.SetMaxTolerance(converter.tolerance)
     if not fixer.FixMissingSeam():
         return None
     result = converter.cq.Face(fixer.Face())
+    if check_cut:
+        for edge in result.Edges():
+            if BRep_Tool.IsClosed_s(edge.wrapped, result.wrapped):
+                for wire in wires:
+                    for vertex in wire.Vertices():
+                        distance = BRepExtrema_DistShapeShape(vertex.wrapped, edge.wrapped)
+                        if not distance.IsDone() or distance.Value() <= converter.tolerance:
+                            return periodic_seam_face(converter, face, loops, wires, geometry, placement)
     # FixMissingSeam may reverse every wire to give the chart its natural
     # orientation. Restore the source's whole-face sense before checking each
     # physical use; a mixture of changed senses is never accepted.

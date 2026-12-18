@@ -246,19 +246,10 @@ class PeriodicSeamTests(SeamChecks):
         full_rim(m, 4., radius, True)
         model = m.model()
         c, face = self.convert(model)
-        # Elliptic sections are the qualified cylinder seam's own case: it builds this face, and the periodic
-        # chart seam is not needed.
-        from OCP.BRep import BRep_Tool
-        self.assertTrue(face.isValid())
-        self.assertAlmostEqual(face.Area(), 2 * math.pi * radius * 4., delta=1e-5)
-        (record,) = c.periodic_seam_faces
-        self.assertTrue(record['elliptic_sections'])
-        self.assertNotIn('holes', record)
-        self.assertEqual(len([e for e in face.Edges() if BRep_Tool.IsClosed_s(e.wrapped, face.wrapped)]), 1)
-        for p in (e.location for e in model.entities if isinstance(e, a.PointEntity)):
-            self.assertTrue(any(math.dist(v.toTuple(), (p.x, p.y, p.z)) < c.tolerance for v in face.Vertices()))
-        normal, _ = face_normal_at(face, location=(0., -radius, 2.))
-        self.assertGreater(-normal.y, .5)
+        # The section is split at its two saved vertices, so the cylinder seam's default cut lands on one of
+        # them; the periodic chart seam puts the seam clear of every source vertex instead.
+        self.assert_qualified_seam(c, model, face, 2 * math.pi * radius * 4., 0,
+                                   normal_at=((0., -radius, 2.), (0., -1., 0.)))
 
     def test_cone_with_two_rims_and_two_holes(self):
         def radius_at(z):
