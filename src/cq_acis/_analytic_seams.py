@@ -33,9 +33,14 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     source_surface = converter._resolve_geometry(face.surface)
     rims = [converter._coedges(loop) for loop in loops]
     coedges = [co for rim in rims for co in rim]
+    source_edges = [converter.model.resolve(co.edge) for co in coedges]
+    if (any(co.raw.type_name == 'tcoedge-coedge' for co in coedges)
+            or any(getattr(getattr(e, 'raw', e), 'type_name', None) == 'tedge-edge' for e in source_edges)):
+        # Tolerant sections are not elliptic sections of the support; the general chart seam checks each
+        # boundary curve against its built edge's own tolerance instead.
+        return periodic_seam_face(converter, face, loops, wires, geometry, placement)
     if any(co.raw.type_name != 'coedge' or not co.pcurve.is_null for co in coedges):
         return None
-    source_edges = [converter.model.resolve(co.edge) for co in coedges]
     if any(not isinstance(e, EdgeEntity) or e.raw.type_name != 'edge' for e in source_edges):
         return None
     curves = [converter._resolve_geometry(edge.curve) for edge in source_edges]
@@ -424,23 +429,57 @@ def periodic_seam_after_heal(converter, face, deferred, healed):
     return converter._reverse_face(result) if deferred['flip'] else result
 
 
+def _tolerant_record(converter, reference, view_type):
+    """The converter's decoded view of a tolerant record, if it is one of ``view_type``; else None."""
+    from .cadquery import CadQueryConversionError
+    try:
+        view = converter._tolerant_view(reference, context='periodic seam source')
+    except CadQueryConversionError:
+        return None
+    return view if isinstance(view, view_type) else None
+
+
 def _unqualified_source(converter, face, loops, wires, placement):
-    """``cylinder_seam_face``'s source conditions; the reason one fails, else None."""
+    """``cylinder_seam_face``'s source conditions; the reason one fails, else None.
+
+    Tolerant coedges, edges and vertices qualify when the converter decodes them: the seam's UV curves are
+    exact inverses of the built 3D curves, checked against each built edge's own tolerance, so a tolerant
+    coedge's saved UV curve is not used.
+    """
+    from .extensions import TolerantCoedge, TolerantEdge, TolerantVertex
     from .model import EdgeEntity, VertexEntity
     source_surface = converter._resolve_geometry(face.surface)
     if any(r is not None and (r.lower is not None or r.upper is not None)
            for r in (source_surface.u_range, source_surface.v_range)):
         return 'saved chart range'
     coedges = [co for loop in loops for co in converter._coedges(loop)]
-    if any(co.raw.type_name != 'coedge' or not co.pcurve.is_null for co in coedges):
-        return 'saved UV curve or tolerant coedge'
-    source_edges = [converter.model.resolve(co.edge) for co in coedges]
-    if any(not isinstance(e, EdgeEntity) or e.raw.type_name != 'edge' for e in source_edges):
-        return 'tolerant or unresolved edge record'
+    for co in coedges:
+        if co.raw.type_name == 'tcoedge-coedge':
+            if _tolerant_record(converter, co.index, TolerantCoedge) is None:
+                return 'saved UV curve or tolerant coedge'
+        elif co.raw.type_name != 'coedge' or not co.pcurve.is_null:
+            return 'saved UV curve or tolerant coedge'
+    source_edges = []
+    for co in coedges:
+        edge = converter.model.resolve(co.edge)
+        if getattr(edge, 'type_name', None) == 'tedge-edge':
+            view = _tolerant_record(converter, co.edge, TolerantEdge)
+            edge = view.edge if view is not None else None
+        elif not isinstance(edge, EdgeEntity) or edge.raw.type_name != 'edge':
+            edge = None
+        if not isinstance(edge, EdgeEntity):
+            return 'tolerant or unresolved edge record'
+        source_edges.append(edge)
     for source_edge in source_edges:
-        vertices = [converter.model.resolve(v) for v in (source_edge.start_vertex, source_edge.end_vertex)]
-        if any(not isinstance(v, VertexEntity) or v.raw.type_name != 'vertex' for v in vertices):
-            return 'tolerant or unresolved vertex record'
+        for reference in (source_edge.start_vertex, source_edge.end_vertex):
+            vertex = converter.model.resolve(reference)
+            if getattr(vertex, 'type_name', None) == 'tvertex-vertex':
+                view = _tolerant_record(converter, reference, TolerantVertex)
+                vertex = view.vertex if view is not None else None
+            elif not isinstance(vertex, VertexEntity) or vertex.raw.type_name != 'vertex':
+                vertex = None
+            if not isinstance(vertex, VertexEntity):
+                return 'tolerant or unresolved vertex record'
     boundary_points = [v.toTuple() for wire in wires for v in wire.Vertices()]
     for source_edge in source_edges:
         for vertex in (source_edge.start_vertex, source_edge.end_vertex):
@@ -907,7 +946,7 @@ def _check_periodic_seam(converter, result, surface, sources, natural, holes, cl
                          f'{_check_statuses(result)})')
     return dict(source_edges=len(sources), physical_edges=sum(map(len, spans)), seam_edges=1,
                 max_deviation_mm=maximum, tolerance_mm=tolerance, min_vertex_seam_distance_mm=nearest,
-                area_mm2=area)
+                area_mm2=area, source_limits_mm=[source['limit'] for source in sources])
 
 
 def _check_statuses(result):

@@ -149,6 +149,8 @@ class _ConeGeometry(_CylinderGeometry):
     sin_half_angle: float
     cos_half_angle: float
     reference_radius: float
+    # How far a boundary sample may lie off the surface (mm); see _on_surface_allowance.
+    on_surface_allowance: float = 0.0
 
     def uv(self, point: Vec3) -> tuple[float, float]:
         relative = point - self.center
@@ -163,7 +165,7 @@ class _ConeGeometry(_CylinderGeometry):
         if not math.isclose(
             radial.magnitude,
             expected_radius,
-            abs_tol=self.tolerance * 10.0,
+            abs_tol=max(self.tolerance * 10.0, self.on_surface_allowance),
             rel_tol=1e-9,
         ):
             raise CadQueryConversionError(
@@ -208,12 +210,14 @@ class _TorusGeometry(_CylinderGeometry):
     # Largest latitude of the outer branch of a spindle torus, whose chart is
     # bounded by it on both sides; ``None`` for a ring torus.
     latitude_limit: float | None = None
+    # How far a boundary sample may lie off the surface (mm); see _on_surface_allowance.
+    on_surface_allowance: float = 0.0
 
     def uv(self, point: Vec3) -> tuple[float, float]:
         relative = point - self.center
         x, y, z = (relative.dot(d) for d in (self.x_direction, self.y_direction, self.axis))
         radial = math.hypot(x, y) - self.radius
-        if abs(math.hypot(radial, z) - self.minor_radius) > self.tolerance * 10:
+        if abs(math.hypot(radial, z) - self.minor_radius) > max(self.tolerance * 10, self.on_surface_allowance):
             raise CadQueryConversionError("torus boundary is off surface", code="geometry.pcurve_mismatch")
         return math.atan2(y, x), math.atan2(z, radial)
 
@@ -251,6 +255,11 @@ _DEFAULT_SEWING_TOLERANCE = 1.0e-6
 _TOLERANT_SEWING_LIMIT = 1.0e-2
 # Distance (mm) below which OCCT takes two points for one (Precision::Confusion).
 _VERTEX_PRECISION = 1.0e-7
+# Distance (mm) within which a boundary sample of a cone or torus face counts as on the surface when ten
+# times the model tolerance is smaller. Placed geometry is in mm (placements apply units_mm), so the bound
+# holds in any model unit. It widens only that point-on-surface acceptance: the model tolerance, the
+# isocurve selection and every built face, edge and vertex tolerance stay as they are.
+_ON_SURFACE_ALLOWANCE_MM = 1.0e-3
 # UV samples per boundary edge when the wires of a face on a periodic support
 # are compared; the comparison only orders the wires and counts whole periods.
 _PATCH_SAMPLES = 16
@@ -2379,6 +2388,7 @@ class CadQueryConverter:
             surface.sin_half_angle,
             abs(surface.cos_half_angle),
             radius,
+            _ON_SURFACE_ALLOWANCE_MM,
         )
 
     def _is_section_loop(self, loop: LoopEntity) -> bool:
@@ -3011,13 +3021,15 @@ class CadQueryConverter:
                                           code="geometry.singular_torus_unsupported")
         torus = Geom_ToroidalSurface(frame, major, minor)
         if ring:
-            return _TorusGeometry(torus, center, axis, x, y, major, self.tolerance, minor)
+            return _TorusGeometry(torus, center, axis, x, y, major, self.tolerance, minor,
+                                  on_surface_allowance=_ON_SURFACE_ALLOWANCE_MM)
         # The outer branch is a chart of its own: periodic around the axis and
         # bounded by the two latitudes where the tube meets the axis. Past
         # them the same parameters describe the inner branch.
         limit = math.acos(max(-1., -major / minor))
         chart = Geom_RectangularTrimmedSurface(torus, -limit, limit, False, True)
-        return _TorusGeometry(chart, center, axis, x, y, major, self.tolerance, minor, limit)
+        return _TorusGeometry(chart, center, axis, x, y, major, self.tolerance, minor, limit,
+                              _ON_SURFACE_ALLOWANCE_MM)
 
     def _check_spindle_face(self, face, geometry, result):
         """Hold a finished spindle-torus face to the outer branch.
@@ -3058,21 +3070,25 @@ class CadQueryConverter:
 
     def _periodic_band(self, face, surface, loops, placement, geometry):
         """Recognize two complete analytic isocircles and preserve their senses."""
+        from OCP.BRep import BRep_Tool
         from OCP.BRepAdaptor import BRepAdaptor_Curve
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
         from OCP.TopAbs import TopAbs_REVERSED
         if not self._is_full_revolution_face(loops):
             return None
         boundaries = []
+        checks = []
         flip = self._closed_analytic_flip(face, surface)
         for loop in loops:
             coedge = self._coedges(loop)[0]
             edge = self._edge(coedge, placement)
             curve = BRepAdaptor_Curve(edge.wrapped)
             samples = []
+            points = []
             for i in range(33):
                 t = curve.FirstParameter() + i / 32 * (curve.LastParameter() - curve.FirstParameter())
                 p = curve.Value(t)
+                points.append(p)
                 uv = list(geometry.uv(Vec3(p.X(), p.Y(), p.Z())))
                 if samples:
                     for d, periodic in enumerate((geometry.surface.IsUPeriodic(), geometry.surface.IsVPeriodic())):
@@ -3093,6 +3109,17 @@ class CadQueryConverter:
             # lower U boundary runs -V. Signed radii carry surface sense.
             lower = (direction * (-1 if flip else 1) * (1 if constant == 1 else -1)) > 0
             boundaries.append((constant, samples[0][constant], lower))
+            # The band's boundary is the isocurve at samples[0][constant]: each source sample's distance to
+            # the point of that isocurve at its own parameter bounds the trim deviation from above.
+            deviation = 0.
+            for p, uv in zip(points, samples):
+                on_boundary = list(uv)
+                on_boundary[constant] = samples[0][constant]
+                deviation = max(deviation, geometry.surface.Value(*on_boundary).Distance(p))
+            checks.append({"loop": loop.index, "coedge": coedge.index, "pcurve": None,
+                           "max_deviation_mm": deviation,
+                           "tolerance_mm": max(self.tolerance, BRep_Tool.Tolerance_s(edge.wrapped)),
+                           "source_edge_bound": None})
         if boundaries[0][0] != boundaries[1][0] or boundaries[0][2] == boundaries[1][2]:
             raise CadQueryConversionError("periodic band has inconsistent boundary senses", code="geometry.boundary_orientation")
         constant = boundaries[0][0]
@@ -3108,6 +3135,8 @@ class CadQueryConverter:
         if not maker.IsDone():
             raise CadQueryConversionError("periodic band construction failed")
         result = self.cq.Face(maker.Face())
+        # Evidence only: the band's natural isocurve boundary replaces each coedge's trim.
+        self.pcurve_checks.extend(checks)
         return self._reverse_face(result) if flip else result
 
     def _closed_analytic_face(self, face, surface, loops, placement):
