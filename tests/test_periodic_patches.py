@@ -175,9 +175,8 @@ class PeriodicPatchTests(unittest.TestCase):
                                                      reversed_face=reversed_face))
                 self.assertTrue(face.isValid())
                 self.assertAlmostEqual(face.Area(), area(outer) - area(hole), delta=1e-6)
-                self.assertEqual(converter.periodic_patch_faces, [dict(
-                    face=0, outer_loop=3, moved=[],
-                    method='whole-period UV translation; unchanged 3D curves and trim intervals')])
+                # Every loop is built in its source sense, whichever comes first, so the face needs no patch.
+                self.assertEqual(converter.periodic_patch_faces, [])
 
     def test_boundary_first_in_its_own_period_is_built_as_before(self):
         outer, hole = (.5, 2., 0., 6.), (1., 1.5, 2., 3.)

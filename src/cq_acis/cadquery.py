@@ -328,6 +328,9 @@ class CadQueryConverter:
         self.sphere_chart_faces: list[dict] = []
         self.sphere_chart_refusals: list[dict] = []
         self._deferred_periodic_seams: dict[int, dict] = {}
+        # The last edge built for each coedge (in the coedge sense), for the boundary sense check of its face.
+        self._coedge_edges: dict[int, object] = {}
+        self._loop_senses_kept = False
         self.cylinder_slit_faces: list[dict] = []
         self.shell_closure_checks: list[dict] = []
         self.tolerant_endpoints: list[dict] = []
@@ -983,6 +986,7 @@ class CadQueryConverter:
                         raise
                     self._check_tolerant_boundary(edge, coedge, curve, placement, endpoint_bound)
                     self._restore_tolerant_vertices(result, edge, placement, endpoint_bound)
+            self._coedge_edges[coedge.index] = result.wrapped
             return result
         if curve is None:
             start = self._vertex_location(edge.start_vertex, context=f"edge ${edge.index} start")
@@ -2411,6 +2415,40 @@ class CadQueryConverter:
 
         return self.cq.Face(TopoDS.Face_s(face.wrapped.Reversed()))
 
+    def _face_on_natural_side(self, surface, loops, wires, flip):
+        """Trim ``surface`` by every source loop on the side of its own normal.
+
+        The face lies to the left of each loop seen from its normal. A face
+        that will be flipped afterwards gets every loop reversed here, so that
+        the flip restores the source senses. No wire is reversed by OCCT: its
+        inside test turns the first wire only, which is arbitrary for loops
+        that wind around a periodic surface.
+
+        A face that uses an edge twice (a seam) is left to the inside test as
+        before: both sides of a seam are the face, so its loop sense does not
+        select a side.
+        """
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
+
+        edges = [coedge.edge.index for loop in loops for coedge in self._coedges(loop)]
+        if len(edges) != len(set(edges)):
+            builder = BRepBuilderAPI_MakeFace(surface, wires[0].wrapped, True)
+            for wire in wires[1:]:
+                builder.Add(wire.wrapped)
+            builder.Build()
+            return builder
+
+        def natural(wire):
+            return TopoDS.Wire_s(wire.wrapped.Reversed()) if flip else wire.wrapped
+
+        builder = BRepBuilderAPI_MakeFace(surface, natural(wires[0]), False)
+        for wire in wires[1:]:
+            builder.Add(natural(wire))
+        builder.Build()
+        self._loop_senses_kept = True  # A repair of this face must keep the source coedge senses.
+        return builder
+
     def _cone_face(
         self,
         face: FaceEntity,
@@ -2468,12 +2506,8 @@ class CadQueryConverter:
                 )
             else:
                 wires = self._cone_wires(face, surface, loops, placement, geometry)
-                builder = BRepBuilderAPI_MakeFace(
-                    geometry.surface, wires[0].wrapped, True
-                )
-                for wire in wires[1:]:
-                    builder.Add(wire.wrapped)
-                builder.Build()
+                builder = self._face_on_natural_side(geometry.surface, loops, wires,
+                                                     face.reversed != (surface.cos_half_angle < 0))
             if not builder.IsDone():
                 raise ValueError(f"OCP face builder error {builder.Error()}")
             result = self.cq.Face(builder.Face())
@@ -3166,10 +3200,8 @@ class CadQueryConverter:
             builder = BRepBuilderAPI_MakeFace(geometry.surface, geometry.tolerance)
         else:
             wires = tuple(self._wire(loop, placement, geometry) for loop in loops)
-            builder = BRepBuilderAPI_MakeFace(geometry.surface, wires[0].wrapped, True)
-            for wire in wires[1:]:
-                builder.Add(wire.wrapped)
-            builder.Build()
+            builder = self._face_on_natural_side(geometry.surface, loops, wires,
+                                                 self._closed_analytic_flip(face, surface))
         if not builder.IsDone():
             raise CadQueryConversionError(f"face ${face.index}: analytic trim failed")
         result = self.cq.Face(builder.Face())
@@ -3339,6 +3371,8 @@ class CadQueryConverter:
 
     def _face(self, face: FaceEntity, placement: _Placement):
         prior_seam_refusals = len(self.periodic_seam_refusals)
+        self._coedge_edges = {}  # Only edges built for this face are checked against it.
+        self._loop_senses_kept = False
         surface = self._resolve_geometry(face.surface)
         if not isinstance(surface, (PlaneSurfaceEntity, ConeSurfaceEntity, SphereSurfaceEntity, TorusSurfaceEntity, BSplineSurfaceEntity)):
             if surface is None:
@@ -3372,8 +3406,10 @@ class CadQueryConverter:
             result = self._cone_face(face, surface, loops, placement)
         else:
             result = self._closed_analytic_face(face, surface, loops, placement)
+        healed = False
         if not result.isValid() and self._face_uses_approximation(surface, loops):
-            result = self._heal_approximated_face(face, result)
+            built, result = result, self._heal_approximated_face(face, result)
+            healed = result is not built
         deferred = self._deferred_periodic_seams.pop(face.index, None)
         if deferred is not None and not result.isValid():
             # A face bounded by stored fits is offered to the heal above first, unchanged; only a face it
@@ -3393,10 +3429,80 @@ class CadQueryConverter:
             result = sphere_face_on_qualified_chart(self, face, surface, loops, placement, result)
         if not result.isValid():
             raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
+        if healed and self._loop_senses_kept:
+            # The heal picks one of the two bands of loops winding around a periodic surface and does not
+            # look at their senses.
+            self._check_boundary_senses(face, loops, result)
         chart = self._spindle_charts.pop(face.index, None)
         if chart is not None:
             self._check_spindle_face(face, chart, result)
         return result
+
+    def _check_boundary_senses(self, face, loops, result) -> None:
+        """Refuse a finished face whose boundary runs against a source coedge.
+
+        The face lies to the left of each of its coedges seen from its normal,
+        in the source and in OCCT alike. Each coedge's own edge (built in the
+        coedge sense for this face) is compared at its middle with the face
+        boundary there, taken in the face's orientation: a boundary use within
+        the edge tolerance whose tangent points the same way must exist. One
+        that only runs the other way puts the face on the other side of that
+        boundary. The test is a sign, not a new geometric tolerance. Coedges
+        without such an edge, degenerate ones and boundaries a construction
+        moved off the source curve are not judged.
+        """
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Pnt, gp_Vec
+
+        def middle(curve, parameter, edge):
+            point, tangent = gp_Pnt(), gp_Vec()
+            curve.D1(parameter, point, tangent)
+            if edge.Orientation() == TopAbs_REVERSED:
+                tangent.Reverse()
+            return point, tangent
+
+        boundary = []
+        explorer = TopExp_Explorer(result.wrapped, TopAbs_EDGE)
+        while explorer.More():
+            edge = TopoDS.Edge_s(explorer.Current())
+            explorer.Next()
+            if not BRep_Tool.Degenerated_s(edge):
+                boundary.append((edge, BRepAdaptor_Curve(edge), BRep_Tool.Tolerance_s(edge)))
+        for loop in loops:
+            for coedge in self._coedges(loop):
+                source = self._coedge_edges.get(coedge.index)
+                try:
+                    if source is None or BRep_Tool.Degenerated_s(source):
+                        continue
+                    curve = BRepAdaptor_Curve(source)
+                    point, tangent = middle(curve, .5 * (curve.FirstParameter() + curve.LastParameter()), source)
+                    if tangent.Magnitude() < 1e-12:
+                        continue
+                    limit = max(1e-3, 2 * BRep_Tool.Tolerance_s(source))
+                    found = agree = False
+                    for edge, other, tolerance in boundary:
+                        geometry = other.Curve().Curve()
+                        if geometry is None:
+                            continue
+                        projection = GeomAPI_ProjectPointOnCurve(point, geometry, other.FirstParameter(),
+                                                                 other.LastParameter())
+                        if projection.NbPoints() == 0 or projection.LowerDistance() > max(limit, 2 * tolerance):
+                            continue
+                        found = True
+                        if middle(other, projection.LowerDistanceParameter(), edge)[1].Dot(tangent) > 0:
+                            agree = True
+                            break
+                except Exception:
+                    continue  # A coedge that cannot be measured is not judged.
+                if found and not agree:
+                    raise CadQueryConversionError(
+                        f"face ${face.index}: the boundary runs against coedge ${coedge.index}",
+                        code="geometry.boundary_sense_mismatch")
 
     def _face_uses_approximation(self, surface, loops) -> bool:
         if self._approximation_tolerance(surface):
