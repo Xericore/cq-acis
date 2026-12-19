@@ -2416,7 +2416,7 @@ class CadQueryConverter:
 
         return self.cq.Face(TopoDS.Face_s(face.wrapped.Reversed()))
 
-    def _face_on_natural_side(self, surface, loops, wires, flip):
+    def _face_on_natural_side(self, surface, loops, wires, flip, placement):
         """Trim ``surface`` by every source loop on the side of its own normal.
 
         The face lies to the left of each loop seen from its normal. A face
@@ -2425,15 +2425,19 @@ class CadQueryConverter:
         inside test turns the first wire only, which is arbitrary for loops
         that wind around a periodic surface.
 
-        A face that uses an edge twice (a seam) is left to the inside test as
-        before: both sides of a seam are the face, so its loop sense does not
-        select a side.
+        Two kinds of face keep the inside test of OCCT as before, and their
+        repair is not checked against the source senses:
+
+        - a face that uses an edge twice (a seam): its two uses run in opposite
+          senses on one curve, so the senses of that loop give no single side;
+        - a face under a mirroring placement: it turns every loop sense against
+          the surface normal, which this construction does not follow.
         """
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
         from OCP.TopoDS import TopoDS
 
         edges = [coedge.edge.index for loop in loops for coedge in self._coedges(loop)]
-        if len(edges) != len(set(edges)):
+        if len(edges) != len(set(edges)) or placement.orientation_sign < 0:
             builder = BRepBuilderAPI_MakeFace(surface, wires[0].wrapped, True)
             for wire in wires[1:]:
                 builder.Add(wire.wrapped)
@@ -2508,7 +2512,7 @@ class CadQueryConverter:
             else:
                 wires = self._cone_wires(face, surface, loops, placement, geometry)
                 builder = self._face_on_natural_side(geometry.surface, loops, wires,
-                                                     face.reversed != (surface.cos_half_angle < 0))
+                                                     face.reversed != (surface.cos_half_angle < 0), placement)
             if not builder.IsDone():
                 raise ValueError(f"OCP face builder error {builder.Error()}")
             result = self.cq.Face(builder.Face())
@@ -3202,7 +3206,7 @@ class CadQueryConverter:
         else:
             wires = tuple(self._wire(loop, placement, geometry) for loop in loops)
             builder = self._face_on_natural_side(geometry.surface, loops, wires,
-                                                 self._closed_analytic_flip(face, surface))
+                                                 self._closed_analytic_flip(face, surface), placement)
         if not builder.IsDone():
             raise CadQueryConversionError(f"face ${face.index}: analytic trim failed")
         result = self.cq.Face(builder.Face())
@@ -3364,14 +3368,14 @@ class CadQueryConverter:
         if not builder.IsDone():
             raise CadQueryConversionError("B-spline face trim failed")
         result = self.cq.Face(builder.Face())
-        self._move_into_knot_period(result)
+        self._move_into_knot_period(face, result)
         if bounded:
             self.bounded_surface_faces.append({"face": face.index, "surface": surface.index,
                 "uv_bounds": bounds, "loops": [loop.index for loop in loops],
                 "method": "unchanged spline chart; complete projected trim bounds checked"})
         return self._reverse_face(result) if face.reversed != surface.reversed else result
 
-    def _move_into_knot_period(self, result) -> None:
+    def _move_into_knot_period(self, source_face, result) -> None:
         """Translate a face that lies wholly in another period of a periodic spline into its knot period.
 
         The trims of a loop follow its first trim's chart, which can be a whole
@@ -3427,7 +3431,7 @@ class CadQueryConverter:
             else:
                 builder.UpdateEdge(edge, moved(edge.Orientation()), face, tolerance)
             builder.Range(edge, face, first, last)
-        self.knot_period_faces.append({"shift": tuple(shift), "uv_box": tuple(box)})
+        self.knot_period_faces.append({"face": source_face.index, "shift": tuple(shift), "uv_box": tuple(box)})
 
     def _face(self, face: FaceEntity, placement: _Placement):
         prior_seam_refusals = len(self.periodic_seam_refusals)

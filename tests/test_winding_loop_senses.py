@@ -194,5 +194,83 @@ class BoundarySenseGateTests(unittest.TestCase):
                     self.assertTrue(face.isValid())
 
 
+MIRROR = a.TransformEntity(raw(0, 'transform'), (-1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), 1, False, True, False)
+PATCH_U, PATCH_V = (.2, .6), (.2, .6)
+
+
+def torus_patch():
+    """The patch u in [.2, .6] x v in [.2, .6] of the ring torus, one exact loop counter-clockwise in (u, v)."""
+    surface = torus(MINOR)
+    m = FaceModel(surface)
+    m.entries[1] = replace(surface, raw=raw(1, 'torus-surface'))
+    (u1, u2), (v1, v2) = PATCH_U, PATCH_V
+
+    def p(u, v):
+        rho = MAJOR + MINOR * math.cos(v)
+        return m.vertex(rho * math.cos(u), rho * math.sin(u), MINOR * math.sin(v))
+
+    def parallel(v):
+        return m.ellipse(a.Vec3(0, 0, MINOR * math.sin(v)), a.Vec3(0, 0, 1),
+                         a.Vec3(MAJOR + MINOR * math.cos(v), 0, 0), 1.)
+
+    def meridian(u):
+        return m.ellipse(a.Vec3(MAJOR * math.cos(u), MAJOR * math.sin(u), 0), a.Vec3(math.sin(u), -math.cos(u), 0),
+                         a.Vec3(MINOR * math.cos(u), MINOR * math.sin(u), 0), 1.)
+
+    p11, p21, p22, p12 = p(u1, v1), p(u2, v1), p(u2, v2), p(u1, v2)
+    m.loop([(parallel(v1), p11, u1, p21, u2, False), (meridian(u2), p21, v1, p22, v2, False),
+            (parallel(v2), p12, u1, p22, u2, True), (meridian(u1), p11, v1, p12, v2, True)])
+    return m.model()
+
+
+def cylinder_window():
+    """The window u in [1, 2] x z in [2, 4] of the radius-2 cylinder as the outer boundary of the face."""
+    from test_periodic_chart_seams import window
+    m = FaceModel(cylinder_surface(RADIUS))
+    window(m, lambda z: RADIUS, 1., 2., 2., 4., hole_sense=False)
+    return m.model()
+
+
+class MirroredPlacementTests(unittest.TestCase):
+    """A mirroring body placement turns every loop sense against the surface normal; those faces keep the
+    inside-test construction and are not judged by the boundary sense check."""
+
+    def convert(self, model):
+        converter = a.CadQueryConverter(model)
+        return converter, converter._face(model.entities[0], _Placement(MIRROR, 1.))
+
+    def test_single_loop_faces_keep_their_area(self):
+        (u1, u2), (v1, v2) = PATCH_U, PATCH_V
+        patch_area = MINOR * (MAJOR * (v2 - v1) + MINOR * (math.sin(v2) - math.sin(v1))) * (u2 - u1)
+        for build, expected in ((torus_patch, patch_area), (cylinder_window, 4.)):
+            with self.subTest(build=build.__name__):
+                converter, face = self.convert(build())
+                self.assertTrue(face.isValid())
+                self.assertAlmostEqual(face.Area(), expected, places=6)
+                self.assertFalse(converter._loop_senses_kept)
+
+    def test_cylinder_bands_are_built_and_not_refused(self):
+        for reversed_face in (False, True):
+            for upper_first in (False, True):
+                with self.subTest(reversed_face=reversed_face, upper_first=upper_first):
+                    converter, face = self.convert(cylinder_band(reversed_face, upper_first))
+                    self.assertTrue(face.isValid())
+                    self.assertAlmostEqual(face.Area(), 2 * math.pi * RADIUS * HEIGHT, delta=.01)
+                    self.assertFalse(converter._loop_senses_kept)
+
+    def test_torus_bands_keep_the_inside_test_construction(self):
+        band_area = 2 * HALF_WIDTH * (2 * math.pi * MINOR) * MAJOR
+        complement = 4 * math.pi ** 2 * MAJOR * MINOR - band_area
+        for reversed_face in (False, True):
+            for upper_first in (False, True):
+                with self.subTest(reversed_face=reversed_face, upper_first=upper_first):
+                    converter, face = self.convert(torus_band(reversed_face, upper_first))
+                    self.assertTrue(face.isValid())
+                    # The inside test picks one of the two bands; the source senses are not applied here.
+                    self.assertTrue(any(abs(face.Area() - area) < .05 for area in (band_area, complement)),
+                                    face.Area())
+                    self.assertFalse(converter._loop_senses_kept)
+
+
 if __name__ == '__main__':
     unittest.main()
