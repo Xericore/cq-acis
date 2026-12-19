@@ -322,6 +322,7 @@ class CadQueryConverter:
         self.analytic_trim_faces: list[dict] = []
         self.periodic_seam_faces: list[dict] = []
         self.periodic_patch_faces: list[dict] = []
+        self.knot_period_faces: list[dict] = []
         self.revolution_hole_faces: list[dict] = []
         self.periodic_seam_refusals: list[dict] = []
         # Sphere faces rebuilt on a qualified chart of the same sphere (_sphere_charts), and refusals.
@@ -3363,11 +3364,70 @@ class CadQueryConverter:
         if not builder.IsDone():
             raise CadQueryConversionError("B-spline face trim failed")
         result = self.cq.Face(builder.Face())
+        self._move_into_knot_period(result)
         if bounded:
             self.bounded_surface_faces.append({"face": face.index, "surface": surface.index,
                 "uv_bounds": bounds, "loops": [loop.index for loop in loops],
                 "method": "unchanged spline chart; complete projected trim bounds checked"})
         return self._reverse_face(result) if face.reversed != surface.reversed else result
+
+    def _move_into_knot_period(self, result) -> None:
+        """Translate a face that lies wholly in another period of a periodic spline into its knot period.
+
+        The trims of a loop follow its first trim's chart, which can be a whole
+        period away from the knots of the support. The face is the same, but
+        OCCT tessellation subdivides a spline face by the knots inside its UV
+        box and finds none there. Every pcurve of the face moves by the same
+        whole number of periods, so the 3D boundary and the face side are kept.
+        A face that crosses a period boundary is left as it is.
+        """
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepTools import BRepTools
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopTools import TopTools_IndexedMapOfShape
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Vec2d
+
+        face = result.wrapped
+        surface = BRep_Tool.Surface_s(face)
+        u_first, u_last, v_first, v_last = surface.Bounds()
+        box = BRepTools.UVBounds_s(face)
+        shift = [0., 0.]
+        slack = max(1e-9, self.tolerance)  # roundoff of the box, in parameter units
+        for d, (periodic, first, last) in enumerate(((surface.IsUPeriodic(), u_first, u_last),
+                                                     (surface.IsVPeriodic(), v_first, v_last))):
+            if not periodic:
+                continue
+            period, low, high = last - first, box[2 * d], box[2 * d + 1]
+            turns = math.floor((low - first + slack) / period)
+            if turns and high - turns * period <= last + slack:
+                shift[d] = -turns * period
+        if not any(shift):
+            return
+        edges = TopTools_IndexedMapOfShape()
+        explorer = TopExp_Explorer(face, TopAbs_EDGE)
+        while explorer.More():
+            edges.Add(explorer.Current())  # One entry per edge, whatever its orientations in the face.
+            explorer.Next()
+        builder = BRep_Builder()
+        for index in range(1, edges.Extent() + 1):
+            edge = TopoDS.Edge_s(edges.FindKey(index))
+            first, last = BRep_Tool.Range_s(edge, face)
+            tolerance = BRep_Tool.Tolerance_s(edge)
+
+            def moved(orientation):
+                curve = BRep_Tool.CurveOnSurface_s(TopoDS.Edge_s(edge.Oriented(orientation)), face, first, last)
+                curve = curve.Copy()
+                curve.Translate(gp_Vec2d(*shift))
+                return curve
+
+            if BRep_Tool.IsClosed_s(edge, face):
+                builder.UpdateEdge(edge, moved(TopAbs_FORWARD), moved(TopAbs_REVERSED), face, tolerance)
+            else:
+                builder.UpdateEdge(edge, moved(edge.Orientation()), face, tolerance)
+            builder.Range(edge, face, first, last)
+        self.knot_period_faces.append({"shift": tuple(shift), "uv_box": tuple(box)})
 
     def _face(self, face: FaceEntity, placement: _Placement):
         prior_seam_refusals = len(self.periodic_seam_refusals)
