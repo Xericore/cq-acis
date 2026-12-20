@@ -61,6 +61,15 @@ def stepped_cylinder(alpha=.2, beta=3., bottom=0., low=4., high=6., *, split_bas
     return a.AcisModel(a.AcisMetadata(units_mm=1., resabs=1e-6), tuple(entries))
 
 
+def with_reversed_sense(model):
+    """The same face with the opposite face sense: the face reversed and every loop traversed the other way."""
+    def turned(e):
+        if isinstance(e, a.CoedgeEntity):
+            return replace(e, reversed=not e.reversed, next_coedge=e.previous_coedge, previous_coedge=e.next_coedge)
+        return replace(e, reversed=not e.reversed) if isinstance(e, a.FaceEntity) else e
+    return replace(model, entities=tuple(turned(e) for e in model.entities))
+
+
 class CylinderSeamTests(unittest.TestCase):
     def test_mitred_steps_preserve_half_ellipses_and_straight_generators(self):
         for bottom in (0., 4., 4.5):
@@ -174,6 +183,50 @@ class CylinderSeamTests(unittest.TestCase):
             face = c._face(model.entities[0], _Placement(transform, 2.))
             self.assertTrue(face.isValid())
             self.assertAlmostEqual(face.Area(), 8 * (4*2.8 + 6*(2*math.pi-2.8)), delta=1e-6)
+
+    def test_face_sense_is_applied_once_when_the_chart_seam_repairs_a_reversed_face(self):
+        # A reversed face (normal toward the axis) whose coedges all run in the reversed sense, as the
+        # loop rule requires. The wire face needs a chart seam, so the seam repair runs on a face that
+        # will be flipped afterwards; the repair must not change the face sense on its own.
+        from OCP.TopAbs import TopAbs_REVERSED
+        from ocp_helpers import face_normal_at
+        for alpha, beta in ((.2, 3.), (-.3, 2.1)):
+            for reversed_face in (False, True):
+                source = stepped_cylinder(alpha, beta)
+                if reversed_face:
+                    source = with_reversed_sense(source)
+                c = a.CadQueryConverter(source)
+                with self.subTest(alpha=alpha, reversed_face=reversed_face):
+                    face = c._face(source.entities[0], _Placement(None, 1.))
+                    self.assertTrue(face.isValid())
+                    self.assertAlmostEqual(face.Area(), 2 * (4*(beta-alpha) + 6*(2*math.pi-beta+alpha)), delta=1e-6)
+                    self.assertEqual(c.periodic_seam_faces[0]['seam_edges'], 1)
+                    # z = 2 lies below both rims, so every angle is inside the face.
+                    normal, _ = face_normal_at(face, location=(2., 0., 2.))
+                    self.assertAlmostEqual(normal.x, -1. if reversed_face else 1., places=6)
+                    self.assertEqual(face.wrapped.Orientation() == TopAbs_REVERSED, reversed_face)
+
+    def test_mirrored_placement_keeps_its_previous_chart_seam_results(self):
+        # Under a mirroring placement the face keeps the inside-test construction and the seam repair
+        # does not restore senses: the reversed face is built toward the axis, the other is refused.
+        from ocp_helpers import face_normal_at
+        mirror = a.TransformEntity(raw(0, 'transform'),
+            (-1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 4, 5), 1, False, True, False)
+        placement = _Placement(mirror, 2.)
+        with self.assertRaises(a.CadQueryConversionError) as caught:
+            a.CadQueryConverter(stepped_cylinder())._face(stepped_cylinder().entities[0], placement)
+        self.assertEqual(caught.exception.code, 'geometry.analytic_trim_mismatch')
+        source = with_reversed_sense(stepped_cylinder())
+        face = a.CadQueryConverter(source)._face(source.entities[0], placement)
+        self.assertTrue(face.isValid())
+        self.assertAlmostEqual(face.Area(), 4 * 2 * (4*2.8 + 6*(2*math.pi-2.8)), delta=1e-5)
+        origin, top = (placement.point(a.Vec3(0, 0, z)) for z in (0., 1.))
+        axis = [t - o for t, o in zip(top, origin)]
+        normal, point = face_normal_at(face)
+        offset = [p - o for p, o in zip((point.x, point.y, point.z), origin)]
+        along = sum(d * x for d, x in zip(offset, axis)) / sum(x * x for x in axis)
+        radial = [d - along * x for d, x in zip(offset, axis)]
+        self.assertLess(sum(n * r for n, r in zip((normal.x, normal.y, normal.z), radial)), 0.)
 
     def test_verifier_rejects_changed_trim_orientation_and_support(self):
         from OCP.BRep import BRep_Tool

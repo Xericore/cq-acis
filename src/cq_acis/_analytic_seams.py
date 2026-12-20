@@ -120,6 +120,8 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     curves_by_use = {co.index: edge.curve.index for co, edge in zip(coedges, source_edges)}
     split_section = any(len(rim) > 1 and len({curves_by_use[co.index] for co in rim}) == 1 for rim in rims)
     check_cut = mitred_rims and (all(len(rim) > 1 for rim in rims) or split_section)
+    # The uses of the face as given, read before the seam tool works on it.
+    given = _given_senses(converter, original, boundaries) if placement.orientation_sign > 0 else boundaries
     shape = (TopoDS.Face_s(BRepBuilderAPI_Copy(original.wrapped, False, False).Shape())
              if check_cut else original.wrapped)
     fixer = ShapeFix_Face(shape)
@@ -133,10 +135,13 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         if rerouted is not None:
             return rerouted
     # FixMissingSeam may reverse every wire to give the chart its natural
-    # orientation. Restore the source's whole-face sense before checking each
-    # physical use; a mixture of changed senses is never accepted.
+    # orientation. Undo only that, so the repair never changes the sense of
+    # the face it was given: a face the caller flips afterwards was built
+    # from wholly reversed source loops, and its seamed edges are compared
+    # with those uses. A mixture of changed senses is never accepted.
     restored = False
     if placement.orientation_sign > 0:
+        boundaries = given
         senses = []
         for edge in result.Edges():
             if BRep_Tool.IsClosed_s(edge.wrapped, result.wrapped):
@@ -163,6 +168,35 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         elliptic_sections=elliptic_sections, source_sense_restored=restored,
         fitted_uv_curves=fitted, **proof))
     return result
+
+
+def _given_senses(converter, original, boundaries):
+    """``boundaries`` with each source use in its sense in the unseamed face ``original``.
+
+    The face is built from the source loops either as they are or with every
+    loop reversed (a face its caller flips afterwards). Only that wholesale
+    relation is taken over; a face whose uses agree with the source in part,
+    or whose uses cannot be paired one to one, keeps the source senses.
+    """
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    uses = []
+    explorer = TopExp_Explorer(original.wrapped, TopAbs_EDGE)
+    while explorer.More():
+        uses.append(TopoDS.Edge_s(explorer.Current()))
+        explorer.Next()
+    turned = []
+    for source, saved, _, _ in boundaries:
+        matches = [use for use in uses if BRep_Tool.Curve_s(use, 0., 0.) == saved]
+        if len(matches) != 1 or not matches[0].IsSame(source.wrapped):
+            return boundaries
+        turned.append(matches[0].Orientation() != source.wrapped.Orientation())
+    if len(uses) != len(boundaries) or not turned or not all(turned):
+        return boundaries
+    return [(converter.cq.Edge(source.wrapped.Reversed()), saved, first, last)
+            for source, saved, first, last in boundaries]
 
 
 def _seam_on_a_vertex(converter, result, wires) -> bool:
