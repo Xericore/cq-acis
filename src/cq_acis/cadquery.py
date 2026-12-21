@@ -291,6 +291,10 @@ def _load_backend(backend: str):
     raise ValueError(f"unknown backend {backend!r}; expected one of {BACKENDS}")
 
 
+class _ReseatRefused(Exception):
+    """A seam re-seat that is not proven safe; the heal result is kept and the reason recorded."""
+
+
 class CadQueryConverter:
     """Build exact analytic B-reps from a shared ACIS model.
 
@@ -3619,10 +3623,194 @@ class CadQueryConverter:
                 return result
         except Exception:
             return result
-        self.approximated_face_repairs.append({
+        reseated, refused, skipped = [], None, []
+        # The re-seat shares the rim vertices with this result and the source face, and fixing its vertex
+        # tolerances raises theirs: a refused re-seat puts every tolerance back, so the result is kept exactly.
+        saved = self._tolerances(candidate, result)
+        try:
+            seated = self._reseat_seam_vertices(result, candidate, skipped)
+            if seated is not None:
+                seated_face, seated_pieces, records, seam_length = seated
+                seated_area = seated_face.Area()
+                # The surface does not move; a seam end moved by `gap` changes the face by at most the triangle
+                # gap x seam length / 2. The bound allows gap x seam length (a 2x margin) plus round-off.
+                bound = sum(item['gap_mm'] for item in records) * seam_length + 1e-9 * area
+                if seated_pieces < len(source_curves):
+                    refused = f'{seated_pieces} boundary pieces < {len(source_curves)} source edges'
+                elif not seated_face.isValid():
+                    refused = 'the re-seated face is invalid'
+                elif not math.isfinite(seated_area) or seated_area <= 0:
+                    refused = f'the re-seated face area {seated_area!r} is not positive'
+                elif abs(seated_area - area) > bound:
+                    refused = f'area change {abs(seated_area - area):.6g} mm2 > bound {bound:.6g} mm2'
+                else:
+                    candidate, pieces, area, reseated = seated_face, seated_pieces, seated_area, records
+        except _ReseatRefused as error:
+            refused = str(error)
+        except Exception as error:  # Recorded: a failure here must not disable the re-seat unnoticed.
+            refused = f'{type(error).__name__}: {error}'
+        if not reseated:
+            self._restore_tolerances(saved)
+        refused = '; '.join([*([refused] if refused is not None else []), *skipped]) or None
+        record = {
             'face': face.index, 'method': 'ShapeFix_Face.FixMissingSeam on a face bounded by stored fits',
-            'source_edges': len(source_curves), 'boundary_pieces': pieces, 'area_mm2': area})
+            'source_edges': len(source_curves), 'boundary_pieces': pieces, 'area_mm2': area}
+        if reseated:
+            record['reseated_seam_vertices'] = reseated
+        if refused is not None:
+            record['reseat_refused'] = refused  # Refused re-seats and kept pieces, with their reasons.
+        self.approximated_face_repairs.append(record)
         return candidate
+
+    @staticmethod
+    def _tolerances(*shapes):
+        """(sub-shape, tolerance) for every vertex and edge of `shapes`."""
+        from OCP.BRep import BRep_Tool
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        saved = []
+        for kind, cast in ((TopAbs_EDGE, TopoDS.Edge_s), (TopAbs_VERTEX, TopoDS.Vertex_s)):  # vertices last
+            for shape in shapes:
+                explorer = TopExp_Explorer(shape.wrapped, kind)
+                while explorer.More():
+                    sub = cast(explorer.Current())
+                    saved.append((sub, kind, BRep_Tool.Tolerance_s(sub)))
+                    explorer.Next()
+        return saved
+
+    @staticmethod
+    def _restore_tolerances(saved):
+        """Set each saved sub-shape back to its saved tolerance (also lowering it)."""
+        from OCP.BRep import BRep_Tool
+        from OCP.ShapeFix import ShapeFix_ShapeTolerance
+        fixer = ShapeFix_ShapeTolerance()
+        for sub, kind, tolerance in saved:
+            if BRep_Tool.Tolerance_s(sub) != tolerance:
+                fixer.SetTolerance(sub, tolerance, kind)
+
+    def _reseat_seam_vertices(self, source, healed, skipped=None):
+        """The healed face with each seam vertex that lands within tolerance of a source vertex moved onto it.
+
+        FixMissingSeam runs the chart seam along one ruling; where a rim vertex is off that ruling by less than its
+        tolerance, the seam vertex is a new vertex beside it and the rim edge is split into a piece shorter than the
+        tolerance. Such a piece is not a real boundary: it collapses when meshed. The seam vertex then counts as
+        meeting the existing vertex: it is replaced by that vertex and the piece dropped. The rule is no wider than
+        the seam-junction one: gap and piece length both within the wider of the two vertex tolerances.
+
+        Only a fragment of a split source edge is dropped: its source curve must be carried by more healed edges than
+        source edges, and its range must be a strict part of one source edge's range on that curve; other pieces are
+        kept and listed in `skipped`. The re-seated face must keep every non-seam edge on a source curve and carry
+        every source curve at least as often as the source does.
+        Returns (face, boundary pieces, records, seam length), None when nothing qualifies; raises _ReseatRefused.
+        """
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.BRepTools import BRepTools_ReShape
+        from OCP.GCPnts import GCPnts_AbscissaPoint
+        from OCP.ShapeFix import ShapeFix_Edge
+        from OCP.TopAbs import TopAbs_FORWARD
+        from OCP.TopExp import TopExp
+        from OCP.TopoDS import TopoDS
+        wrapped = healed.wrapped
+        source_vertices = [vertex.wrapped for vertex in source.Vertices()]
+        source_curves = [BRep_Tool.Curve_s(edge.wrapped, 0., 0.) for edge in source.Edges()]
+
+        def carried(face):
+            """Per source curve, the number of non-seam edges of `face` on it; None if an edge is on none."""
+            counts = [0] * len(source_curves)
+            for edge in face.Edges():
+                if BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped):
+                    continue
+                curve = BRep_Tool.Curve_s(edge.wrapped, 0., 0.)
+                matches = [k for k, known in enumerate(source_curves) if curve == known]
+                if not matches:
+                    return None
+                counts[matches[0]] += 1
+            return counts
+
+        needed, before = carried(source), carried(healed)
+        if needed is None or before is None:
+            raise _ReseatRefused('a boundary edge is not on a source curve')
+        seam_vertices = []
+        seam_length = 0.0
+        for edge in healed.Edges():
+            if BRep_Tool.IsClosed_s(edge.wrapped, wrapped):
+                seam_length = max(seam_length, GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(edge.wrapped)))
+                for vertex in (TopExp.FirstVertex_s(edge.wrapped), TopExp.LastVertex_s(edge.wrapped)):
+                    if not vertex.IsNull() and not any(vertex.IsSame(known) for known in seam_vertices):
+                        seam_vertices.append(vertex)
+        new_vertices = [v for v in seam_vertices if not any(v.IsSame(known) for known in source_vertices)]
+        if not new_vertices:
+            return None
+        reshape = BRepTools_ReShape()
+        records, moved, dropped = [], [], []
+        removed = [0] * len(source_curves)
+        skipped = [] if skipped is None else skipped
+
+        def inside_a_source_edge(piece, curve):
+            """Whether the piece's range on `curve` is a strict part of one source edge's range on it."""
+            first, last = BRep_Tool.Range_s(piece)
+            margin = 1e-9 * max(1.0, abs(last - first))
+            period = curve.Period() if curve.IsPeriodic() else 0.0
+            for edge in source.Edges():
+                if not BRep_Tool.Curve_s(edge.wrapped, 0., 0.) == curve:
+                    continue
+                low, high = BRep_Tool.Range_s(edge.wrapped)
+                for shift in ((-period, 0.0, period) if period else (0.0,)):
+                    a, b = first + shift, last + shift
+                    if low - margin <= a and b <= high + margin and (b - a) < (high - low) - margin:
+                        return True
+            return False
+        for edge in healed.Edges():
+            shape = edge.wrapped
+            if BRep_Tool.IsClosed_s(shape, wrapped) or BRep_Tool.Degenerated_s(shape):
+                continue
+            ends = (TopExp.FirstVertex_s(shape), TopExp.LastVertex_s(shape))
+            if any(end.IsNull() for end in ends):
+                continue
+            new = [any(end.IsSame(v) for v in new_vertices) for end in ends]
+            if new.count(True) != 1:
+                continue
+            seam_vertex, kept = (ends[0], ends[1]) if new[0] else (ends[1], ends[0])
+            if any(kept.IsSame(known) for known in seam_vertices):
+                continue  # Off the seam every boundary vertex is a source rim vertex (ShapeFix may copy it).
+            limit = max(BRep_Tool.Tolerance_s(seam_vertex), BRep_Tool.Tolerance_s(kept))
+            gap = BRep_Tool.Pnt_s(seam_vertex).Distance(BRep_Tool.Pnt_s(kept))
+            length = GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(shape))
+            if gap > limit or length > limit:
+                continue
+            if any(seam_vertex.IsSame(other) for other in moved):
+                raise _ReseatRefused('one seam vertex beside two source vertices')
+            curve = BRep_Tool.Curve_s(shape, 0., 0.)
+            k = next(k for k, known in enumerate(source_curves) if curve == known)
+            if before[k] - removed[k] <= needed[k] or not inside_a_source_edge(shape, curve):
+                skipped.append(f'a {length:.6g} mm piece is a whole source edge, not a split fragment')
+                continue
+            removed[k] += 1
+            moved.append(seam_vertex)
+            dropped.append(shape)
+            reshape.Replace(seam_vertex.Oriented(TopAbs_FORWARD), kept.Oriented(TopAbs_FORWARD))
+            reshape.Remove(shape)
+            records.append({'gap_mm': gap, 'piece_length_mm': length, 'vertex_tolerance_mm': limit})
+        if not records:
+            return None  # Pieces kept as whole source edges are in `skipped`.
+        face = TopoDS.Face_s(reshape.Apply(wrapped))
+        edge_fixer = ShapeFix_Edge()
+        candidate = self.cq.Face(face)
+        pieces = 0
+        for edge in candidate.Edges():
+            edge_fixer.FixVertexTolerance(edge.wrapped, face)
+            if not BRep_Tool.IsClosed_s(edge.wrapped, face):
+                pieces += 1
+        if any(edge.IsSame(piece) for edge in (e.wrapped for e in candidate.Edges()) for piece in dropped):
+            raise _ReseatRefused('a dropped piece is still on the re-seated face')
+        after = carried(candidate)
+        if after is None:
+            raise _ReseatRefused('a re-seated boundary edge is not on a source curve')
+        if any(have < need for have, need in zip(after, needed)):
+            raise _ReseatRefused('the re-seated face no longer carries every source curve')
+        return candidate, pieces, records, seam_length
 
     def _shell(
         self, shell: ShellEntity, placement: _Placement
