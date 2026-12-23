@@ -9,11 +9,52 @@ from __future__ import annotations
 import math
 
 
+class _CutRefused(Exception):
+    """The default chart cut does not qualify or does not verify.
+
+    ``error`` is raised when the qualified seam refuses the face too; without one the face has no result.
+    """
+
+    def __init__(self, reason, error=None):
+        super().__init__(reason)
+        self.error = error
+
+
 def cylinder_seam_face(converter, face, loops, wires, geometry, original, placement, *, elliptic_sections=False):
+    """Add a chart seam by the default cut, or by ``periodic_seam_face`` when the default cut fails.
+
+    A source the default cut refuses with an error, a saved profile range, and a face ``periodic_seam_face``
+    has already refused are not handed over.
+    """
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.TopoDS import TopoDS
+    # The cut works on the edges and vertices of the wires; the qualified seam starts from them as built.
+    untouched = tuple(converter.cq.Wire(TopoDS.Wire_s(BRepBuilderAPI_Copy(wire.wrapped, False, False).Shape()))
+                      for wire in wires)
+    refusals = len(converter.periodic_seam_refusals)
+    try:
+        return _default_cut_face(converter, face, loops, wires, geometry, original, placement,
+                                 elliptic_sections=elliptic_sections)
+    except _CutRefused as refused:
+        profile = converter._resolve_geometry(face.surface).profile_range
+        saved = profile is not None and (profile.lower is not None or profile.upper is not None)
+        if not saved and len(converter.periodic_seam_refusals) == refusals:
+            result = periodic_seam_face(converter, face, loops, untouched, geometry, placement,
+                                        default_cut_refused=str(refused))
+            if result is not None:
+                return result
+        if refused.error is not None:
+            raise refused.error
+        return None
+
+
+def _default_cut_face(converter, face, loops, wires, geometry, original, placement, *, elliptic_sections=False):
     """Add a chart seam, retaining every oriented source curve and trim interval.
 
     Rims can contain circular arcs, generator segments and oblique elliptic
     sections. Both boundaries must wind once, in opposite directions.
+    Returns what ``periodic_seam_face`` makes of a face that goes there directly;
+    raises ``_CutRefused`` for a face the cut does not build.
     """
     from OCP.BRep import BRep_Tool
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
@@ -40,9 +81,9 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         # boundary curve against its built edge's own tolerance instead.
         return periodic_seam_face(converter, face, loops, wires, geometry, placement)
     if any(co.raw.type_name != 'coedge' or not co.pcurve.is_null for co in coedges):
-        return None
+        raise _CutRefused('saved UV curve or unresolved coedge')
     if any(not isinstance(e, EdgeEntity) or e.raw.type_name != 'edge' for e in source_edges):
-        return None
+        raise _CutRefused('unresolved edge record')
     curves = [converter._resolve_geometry(edge.curve) for edge in source_edges]
     mitred_rims = not elliptic_sections and any(
         isinstance(curve, EllipseCurveEntity) and not curve.is_circle() for curve in curves)
@@ -52,15 +93,15 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
         saved_ranges += (source_surface.profile_range,)
     if any(r is not None and (r.lower is not None or r.upper is not None)
            for r in saved_ranges):
-        return None
+        raise _CutRefused('saved chart or profile range')
     if elliptic_sections:
         if any(not isinstance(curve, (EllipseCurveEntity, StraightCurveEntity)) for curve in curves):
-            return None
+            raise _CutRefused('a rim curve is neither a section nor a generator')
         _check_elliptic_sections(converter, source_edges, curves, wires, geometry, placement)
     for source_edge in source_edges:
         vertices = [converter.model.resolve(v) for v in (source_edge.start_vertex, source_edge.end_vertex)]
         if any(not isinstance(v, VertexEntity) or v.raw.type_name != 'vertex' for v in vertices):
-            return None
+            raise _CutRefused('unresolved vertex record')
     boundary_points = [v.toTuple() for wire in wires for v in wire.Vertices()]
     for source_edge in source_edges:
         for vertex in (source_edge.start_vertex, source_edge.end_vertex):
@@ -86,14 +127,16 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
             curve = BRep_Tool.Curve_s(edge.wrapped, 0., 0.)
             pc = BRep_Tool.CurveOnSurface_s(edge.wrapped, original.wrapped, 0., 0.)
             if not isinstance(curve, (Geom_Circle, Geom_Ellipse, Geom_Line)) or pc is None:
-                return None if elliptic_sections else periodic_seam_face(
-                    converter, face, loops, wires, geometry, placement)
+                if elliptic_sections:
+                    raise _CutRefused('a rim edge has no analytic curve or no UV curve')
+                return periodic_seam_face(converter, face, loops, wires, geometry, placement)
             first, last = BRep_Tool.Range_s(edge.wrapped)
             linear_uv = isinstance(curve, Geom_Line) or not elliptic_sections
             if linear_uv and not isinstance(pc, Geom2d_Line):
                 if not _straight_in_chart(pc, first, last, angle_slack, converter.tolerance):
-                    return None if elliptic_sections else periodic_seam_face(
-                        converter, face, loops, wires, geometry, placement)
+                    if elliptic_sections:
+                        raise _CutRefused('the UV curve of a generator is not straight')
+                    return periodic_seam_face(converter, face, loops, wires, geometry, placement)
                 fitted = True
             start, end = pc.Value(first), pc.Value(last)
             sign = -1 if edge.wrapped.Orientation() == TopAbs_REVERSED else 1
@@ -102,12 +145,12 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
             boundaries.append((edge, curve, first, last))
         excess = abs(abs(delta[0]) - 2 * math.pi)
         if excess > angle_slack or abs(delta[1]) > converter.tolerance:
-            return None
+            raise _CutRefused('a rim does not wind once around the axis')
         fitted = fitted or excess > 1e-10
         winding.append(delta[0])
     if abs(sum(winding)) > (2 * angle_slack if fitted else 1e-10):
         if fitted:
-            return None
+            raise _CutRefused('the rim windings have inconsistent senses')
         raise CadQueryConversionError('cylinder boundary windings have inconsistent senses',
                                       code='geometry.boundary_orientation')
     # When both rims of a mitred cylinder are segmented, or a single section is
@@ -128,7 +171,7 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     fixer.SetPrecision(converter.tolerance)
     fixer.SetMaxTolerance(converter.tolerance)
     if not fixer.FixMissingSeam():
-        return None
+        raise _CutRefused('no default cut was made')
     result = converter.cq.Face(fixer.Face())
     if check_cut and _seam_on_a_vertex(converter, result, wires):
         rerouted = periodic_seam_face(converter, face, loops, wires, geometry, placement)
@@ -155,13 +198,12 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
             restored = True
     try:
         proof = _check_seam_boundaries(converter, result, geometry.surface, boundaries)
-    except CadQueryConversionError:
-        raise
+    except CadQueryConversionError as error:
+        raise _CutRefused(str(error), error) from error
     except Exception as error:
-        if fitted:
-            return None
-        raise CadQueryConversionError(f'face ${face.index}: cylinder seam verification failed: {error}',
-                                      code='geometry.analytic_trim_mismatch') from error
+        raise _CutRefused(str(error), None if fitted else CadQueryConversionError(
+            f'face ${face.index}: cylinder seam verification failed: {error}',
+            code='geometry.analytic_trim_mismatch')) from error
     converter.periodic_seam_faces.append(dict(face=face.index,
         loops=[loop.index for loop in loops], edges=[co.edge.index for co in coedges],
         method='cylinder chart seam; unchanged oriented 3D curves and complete trim intervals',
@@ -396,7 +438,8 @@ class _Refusal(Exception):
     """A periodic face that the qualified chart seam does not cover: the face stays geometry.face_invalid."""
 
 
-def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, after_heal=False):
+def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, after_heal=False,
+                       default_cut_refused=None):
     """Add a chart seam to a circular cylinder/cone face whose boundary has none.
 
     Qualifies only two loops winding once around the axis in opposite senses plus any number of non-winding
@@ -410,13 +453,18 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
 
     A face bounded by stored fits is first left to ``_heal_approximated_face`` exactly as before: copies of its
     wires wait in ``converter._deferred_periodic_seams`` until ``_face`` calls ``periodic_seam_after_heal``.
+
+    ``default_cut_refused`` is the reason the default chart cut failed on a face handed over from there; every
+    record of the face carries it, and its boundary must pass ``_check_boundary_contacts`` as well.
     """
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.Geom import Geom_ConicalSurface, Geom_CylindricalSurface
     from OCP.TopoDS import TopoDS
 
+    handover = {} if default_cut_refused is None else dict(default_cut_refused=default_cut_refused)
+
     def refuse(reason):
-        converter.periodic_seam_refusals.append(dict(face=face.index, reason=reason, after_heal=after_heal))
+        converter.periodic_seam_refusals.append(dict(face=face.index, reason=reason, after_heal=after_heal, **handover))
         return None
 
     def copied(sources):
@@ -433,20 +481,22 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
         if not after_heal and converter._face_uses_approximation(source_surface, loops):
             converter._deferred_periodic_seams[face.index] = dict(
                 loops=loops, wires=copied(wires), geometry=geometry, placement=placement,
-                flip=face.reversed != (source_surface.cos_half_angle < 0))
+                flip=face.reversed != (source_surface.cos_half_angle < 0), default_cut_refused=default_cut_refused)
             return None
         if placement.orientation_sign <= 0:
             return refuse('mirrored placement')
         reason = _unqualified_source(converter, face, loops, wires, placement)
         if reason is not None:
             return refuse(reason)
+        if default_cut_refused is not None:
+            _check_boundary_contacts(converter, wires)
         # A deferred face already holds the copies taken before the heal ran (and used nowhere else).
         result, record = _compose_periodic_seam(converter, wires if after_heal else copied(wires), geometry)
         converter.periodic_seam_faces.append(dict(face=face.index, loops=[loop.index for loop in loops],
             edges=[co.edge.index for loop in loops for co in converter._coedges(loop)],
             method=('periodic chart seam clear of every source vertex and hole; exact-inverse UV curves; '
                     'unchanged oriented 3D curves and complete trim intervals'),
-            after_heal=after_heal, **record))
+            after_heal=after_heal, **record, **handover))
         return result
     except _Refusal as refusal:
         return refuse(str(refusal))
@@ -457,7 +507,8 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
 def periodic_seam_after_heal(converter, face, deferred, healed):
     """The deferred seam of a stored-fit face that ``_heal_approximated_face`` left invalid, in the face sense."""
     result = periodic_seam_face(converter, face, deferred['loops'], deferred['wires'], deferred['geometry'],
-                                deferred['placement'], after_heal=True)
+                                deferred['placement'], after_heal=True,
+                                default_cut_refused=deferred['default_cut_refused'])
     if result is None:
         return healed
     return converter._reverse_face(result) if deferred['flip'] else result
@@ -521,6 +572,239 @@ def _unqualified_source(converter, face, loops, wires, placement):
             if not any(math.dist(point, actual) <= converter.tolerance for actual in boundary_points):
                 return 'the built boundary does not retain a saved source vertex'
     return None
+
+
+# Pieces of curve the contact check may compare on one face; a face that needs more is refused.
+_CONTACT_STEPS = 400_000
+
+
+def _bezier_arcs(curve, first, last):
+    """The trimmed curve as rational Bezier arcs, each a list of poles (x w, y w, z w, w): the same curve, not a fit."""
+    from OCP.Geom import Geom_TrimmedCurve
+    from OCP.GeomConvert import GeomConvert, GeomConvert_BSplineCurveToBezierCurve
+    pieces = GeomConvert_BSplineCurveToBezierCurve(
+        GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(curve, first, last)))
+    arcs = []
+    for i in range(1, pieces.NbArcs() + 1):
+        arc = pieces.Arc(i)
+        poles = []
+        for k in range(1, arc.NbPoles() + 1):
+            point, weight = arc.Pole(k), arc.Weight(k)
+            if not weight > 0:
+                raise _Refusal('a contact of the boundary edges cannot be decided: weight not positive')
+            poles.append((point.X() * weight, point.Y() * weight, point.Z() * weight, weight))
+        arcs.append(poles)
+    return arcs
+
+
+def _halves(arc, s=.5):
+    """The Bezier arc split at ``s`` (de Casteljau)."""
+    left, right = [arc[0]], [arc[-1]]
+    while len(arc) > 1:
+        arc = [tuple(x + (y - x) * s for x, y in zip(p, q)) for p, q in zip(arc, arc[1:])]
+        left.append(arc[0])
+        right.append(arc[-1])
+    return left, right[::-1]
+
+
+def _split(arcs):
+    """A run of successive arcs in two: between two arcs, or in the middle of the only one."""
+    if len(arcs) > 1:
+        return arcs[:len(arcs) // 2], arcs[len(arcs) // 2:]
+    return tuple([half] for half in _halves(arcs[0]))
+
+
+def _poles(arcs):
+    return [(x / w, y / w, z / w) for arc in arcs for x, y, z, w in arc]
+
+
+def _minus(p, q):
+    return p[0] - q[0], p[1] - q[1], p[2] - q[2]
+
+
+def _dot(p, q):
+    return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+
+
+def _between_chords(one, two):
+    """A vector between the closest points of the chords of two pole lists. Only a direction to try."""
+    d, e, r = _minus(one[-1], one[0]), _minus(two[-1], two[0]), _minus(one[0], two[0])
+    a, b, c, f, g = _dot(d, d), _dot(d, e), _dot(e, e), _dot(d, r), _dot(e, r)
+    clamp = lambda x: min(1., max(0., x))
+    s = clamp((b * g - c * f) / (a * c - b * b)) if a * c - b * b > 0 else 0.
+    v = clamp((b * s + g) / c) if c > 0 else 0.
+    s = clamp((b * v - f) / a) if a > 0 else 0.
+    return tuple(e[i] * v - d[i] * s - r[i] for i in range(3))
+
+
+def _proven_gap(one, two):
+    """A lower bound of the distance of two curves given by the poles of their arcs (zero or less: none known).
+
+    A Bezier arc of positive weights lies in the convex hull of its poles. The distance of two hulls is at least
+    their gap along any direction, so a direction that is not the best one makes the bound smaller, never wrong.
+    """
+    direction = _between_chords(one, two)
+    size = math.sqrt(_dot(direction, direction))
+    if not size > 0:
+        return 0.
+    n = tuple(x / size for x in direction)
+    gap = min(_dot(_minus(p, one[0]), n) for p in two) - max(_dot(_minus(p, one[0]), n) for p in one)
+    # Roundoff of the poles and of the differences.
+    return gap - 32 * math.ulp(max(1., *(abs(x) for p in (*one, *two) for x in p)))
+
+
+def _extent(poles):
+    return max(math.dist(p, poles[0]) for p in poles)
+
+
+class _ContactSearch:
+    """Decides whether points and edges come within a limit, by subdivision with ``_proven_gap``.
+
+    Nothing is found by an iteration that could fail to converge: a piece is left only when it is proven to be
+    farther than the limit, and what cannot be decided within the budget is a refusal.
+    """
+
+    def __init__(self):
+        self.steps = _CONTACT_STEPS
+
+    def _step(self):
+        self.steps -= 1
+        if self.steps < 0:
+            raise _Refusal('a contact of the boundary edges cannot be decided')
+
+    def edges_touch(self, one, two, limit):
+        """Whether two edges come within ``limit``; a gap wider by less than a thousandth may count as a contact."""
+        pieces = [(one['arcs'], one['poles'], two['arcs'], two['poles'])]
+        while pieces:
+            self._step()
+            a, a_poles, b, b_poles = pieces.pop()
+            if _proven_gap(a_poles, b_poles) > limit:
+                continue
+            if any(math.dist(p, q) <= limit for p in (a_poles[0], a_poles[-1]) for q in (b_poles[0], b_poles[-1])):
+                return True
+            a_size, b_size = _extent(a_poles), _extent(b_poles)
+            if max(a_size, b_size) <= limit / 1000:
+                return True
+            if a_size >= b_size:
+                pieces.extend((half, _poles(half), b, b_poles) for half in _split(a))
+            else:
+                pieces.extend((a, a_poles, half, _poles(half)) for half in _split(b))
+        return False
+
+    def place_on(self, point, edge, limit):
+        """Where ``edge`` passes within ``limit`` of ``point`` (arc number plus parameter in the arc), or None."""
+        best = None
+        pieces = [(0, len(edge['arcs']), edge['arcs'])]
+        while pieces:
+            self._step()
+            low, high, arcs = pieces.pop()
+            poles = _poles(arcs)
+            for place, end in ((low, poles[0]), (high, poles[-1])):
+                distance = math.dist(point, end)
+                if distance <= limit and (best is None or distance < best[0]):
+                    best = distance, place
+            if best is not None and best[0] <= limit / 8:
+                break
+            if _proven_gap([point], poles) > (limit if best is None else best[0]):
+                continue
+            if _extent(poles) <= limit / 8:
+                best = best or (limit, low)
+                continue
+            left, right = _split(arcs)
+            middle = low + len(left) if len(arcs) > 1 else (low + high) / 2
+            pieces.extend(((middle, high, right), (low, middle, left)))
+        return None if best is None else best[1]
+
+
+def _check_boundary_contacts(converter, wires):
+    """Refuse a boundary loop that overlaps itself without retracing, and loops that touch each other.
+
+    The validity check compares UV curves, and does not see a short overlap of two interpolated ones. This
+    decides from the 3D source curves and their trims, within the tolerances of the edges and their vertices.
+
+    Loops: every pair of edges of two loops must be proven farther apart than the limit.
+
+    One loop: two edges may share a run only when it is all of both, walked in opposite senses; a retrace saved as
+    one edge down and two edges back is refused. A shared run of two curves ends where an arc (the piece between
+    two knots) of one of them ends. So the arc ends that lie on the other edge bound every run, and there is a run
+    between two of them when a quarter point between them is on the other edge as well. Not seen are: a run no
+    longer than the tolerances of both edges, which is taken for their joint; two different curves that come within
+    the tolerances for a while between arc ends; an edge that runs back over itself; edges of one loop that cross
+    or touch in a point, which are left to the validity check.
+    """
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED, TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    search = _ContactSearch()
+
+    def explore(shape, kind):
+        explorer = TopExp_Explorer(shape, kind)
+        while explorer.More():
+            yield explorer.Current()
+            explorer.Next()
+
+    def trimmed(edge, loop):
+        curve = BRep_Tool.Curve_s(edge, 0., 0.)
+        if curve is None:
+            raise _Refusal('boundary edge without a 3D curve')
+        arcs = _bezier_arcs(curve, *BRep_Tool.Range_s(edge))
+        slack = max([converter.tolerance, BRep_Tool.Tolerance_s(edge),
+                     *(BRep_Tool.Tolerance_s(TopoDS.Vertex_s(v)) for v in explore(edge, TopAbs_VERTEX))])
+        poles = _poles(arcs)
+        joints = [_poles([arc])[0] for arc in arcs] + [poles[-1]]
+        ends = joints[0], joints[-1]
+        return dict(loop=loop, arcs=arcs, poles=poles, slack=slack, joints=joints,
+                    low=[min(x) for x in zip(*poles)], high=[max(x) for x in zip(*poles)],
+                    walk=ends[::-1] if edge.Orientation() == TopAbs_REVERSED else ends)
+
+    def in_box(point, edge, limit):
+        return all(low - limit <= x <= high + limit for x, low, high in zip(point, edge['low'], edge['high']))
+
+    def on(point, edge, limit):
+        return search.place_on(point, edge, limit) if in_box(point, edge, limit) else None
+
+    def check_pair(one, two):
+        limit = one['slack'] + two['slack']
+        marks = [i for i, joint in enumerate(one['joints']) if on(joint, two, limit) is not None]
+        marks.extend(place for place in (on(joint, one, limit) for joint in two['joints']) if place is not None)
+        marks.sort()
+        common = []
+        for low, high in zip(marks, marks[1:]):
+            points = []
+            for k in range(5):
+                place = low + (high - low) * k / 4
+                arc = min(int(place), len(one['arcs']) - 1)
+                points.append(_poles([_halves(one['arcs'][arc], place - arc)[1]])[0])
+            if sum(map(math.dist, points, points[1:])) > limit:
+                common.extend(on(point, two, limit) is not None for point in points[1:-1])
+        if any(common) and not (all(common) and math.dist(*one['walk']) > limit
+                                and math.dist(one['walk'][0], two['walk'][1]) <= limit
+                                and math.dist(one['walk'][1], two['walk'][0]) <= limit):
+            raise _Refusal('a boundary loop overlaps itself without retracing')
+
+    edges = [trimmed(TopoDS.Edge_s(edge), i) for i, wire in enumerate(wires)
+             for edge in explore(wire.wrapped, TopAbs_EDGE)]
+    widest = [max((edge['slack'] for edge in edges if edge['loop'] == i), default=0.) for i in range(len(wires))]
+    # Edges whose pole boxes are apart cannot meet: sorted along the longest side, only neighbours are compared.
+    axis = max(range(3), key=lambda i: max(e['high'][i] for e in edges) - min(e['low'][i] for e in edges))
+    edges.sort(key=lambda edge: edge['low'][axis])
+    near = []
+    for i, one in enumerate(edges):
+        for two in edges[i + 1:]:
+            limit = widest[one['loop']] + widest[two['loop']]
+            if two['low'][axis] > one['high'][axis] + 2 * max(widest):
+                break
+            if all(one['low'][i] <= two['high'][i] + limit and two['low'][i] <= one['high'][i] + limit
+                   for i in range(3)):
+                near.append((one, two, limit))
+    for one, two, _ in near:
+        if one['loop'] == two['loop']:
+            check_pair(one, two)
+    for one, two, limit in near:
+        if one['loop'] != two['loop'] and search.edges_touch(one, two, limit):
+            raise _Refusal('two boundary loops touch')
 
 
 class _Chart:
