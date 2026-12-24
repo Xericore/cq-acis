@@ -263,6 +263,8 @@ _ON_SURFACE_ALLOWANCE_MM = 1.0e-3
 # UV samples per boundary edge when the wires of a face on a periodic support
 # are compared; the comparison only orders the wires and counts whole periods.
 _PATCH_SAMPLES = 16
+# Points of a full source circle measured against the isocircle that replaces it, beside the kernel's search.
+_BAND_RIM_SAMPLES = 128
 
 
 def _load_backend(backend: str):
@@ -353,6 +355,7 @@ class CadQueryConverter:
         self.source_edge_tolerances: list[dict] = []
         self.supported_curve_checks: list[dict] = []
         self.spline_endpoint_failures: list[dict] = []
+        self.unfinished_band_rims: list[dict] = []
         self.associated_pcurves: list[dict] = []
         self.plane_wire_orientations: list[dict] = []
         self.plane_resolution_faces: list[dict] = []
@@ -2521,7 +2524,7 @@ class CadQueryConverter:
                                                      face.reversed != (surface.cos_half_angle < 0), placement)
             if not builder.IsDone():
                 raise ValueError(f"OCP face builder error {builder.Error()}")
-            result = self.cq.Face(builder.Face())
+            result = built = self.cq.Face(builder.Face())
             if not result.isValid() and surface.is_circular():
                 from ._analytic_seams import cylinder_seam_face
                 repaired = cylinder_seam_face(self, face, loops, wires, geometry, result, placement,
@@ -2534,6 +2537,9 @@ class CadQueryConverter:
                 placed = self._patch_face(face, loops, wires, geometry)
                 if placed is not None:
                     result = placed
+            if isosections and result is built and result.isValid():
+                # Evidence only: an isocircle of the band replaces each coedge's trim.
+                self.pcurve_checks.extend(self._band_rim_checks(loops, wires, v_parameters, geometry))
         except CadQueryConversionError:
             raise
         except Exception as error:
@@ -2546,6 +2552,56 @@ class CadQueryConverter:
         if face.reversed != (surface.cos_half_angle < 0):
             result = self._reverse_face(result)
         return result
+
+    def _band_rim_checks(self, loops, wires, heights, geometry) -> list[dict]:
+        """How far each full source circle lies from the isocircle that bounds the band in its place.
+
+        ``heights`` are the two constant heights the band was cut at, one per
+        rim. The UV line of that isocircle starts at the angle of the curve's
+        first point and turns with the curve. The unchanged source curve is
+        compared with it over the whole turn, by the check every attached UV
+        curve gets, and held to the model resolution. That check searches for
+        the maximum and can stop about one percent short of it, so evenly
+        spaced points are measured as well and the larger value counts; what
+        lies between two of them can exceed it by well under a thousandth.
+        Points are compared at equal parameters: a source that runs at another
+        speed can only make the deviation larger than the distance of the two
+        curves. A rim whose check does not finish gets no row, so its evidence
+        stays missing; ``unfinished_band_rims`` says why.
+        """
+        from OCP.BRep import BRep_Tool
+        from OCP.Geom2d import Geom2d_Line
+        from OCP.gp import gp_Dir2d, gp_Pnt2d
+        from ._supported_curves import deviation
+        rows = []
+        for loop, wire, height in zip(loops, wires, heights, strict=True):
+            try:
+                coedge, = self._coedges(loop)
+                edge, = wire.Edges()
+                first, last = BRep_Tool.Range_s(edge.wrapped)
+                curve = BRep_Tool.Curve_s(edge.wrapped, 0., 0.)
+                angles = []
+                for parameter in (first, first + (last - first) / 8):
+                    point = curve.Value(parameter)
+                    angles.append(geometry.uv(Vec3(point.X(), point.Y(), point.Z()))[0])
+                # An eighth of a turn: the shorter way round tells the direction, also across the chart join.
+                sense = 1. if (angles[1] - angles[0]) % (2 * math.pi) < math.pi else -1.
+                isocircle = Geom2d_Line(gp_Pnt2d(angles[0] - sense * first, height), gp_Dir2d(sense, 0.))
+                maximum = deviation(curve, isocircle, geometry.surface, first, last)
+                for step in range(_BAND_RIM_SAMPLES):
+                    parameter = first + (last - first) * step / _BAND_RIM_SAMPLES
+                    uv = isocircle.Value(parameter)
+                    distance = curve.Value(parameter).Distance(geometry.surface.Value(uv.X(), uv.Y()))
+                    if not math.isfinite(distance):
+                        raise ValueError("a sample has no finite distance")
+                    maximum = max(maximum, distance)
+            except Exception as error:  # OCP raises unrelated Standard_* classes. Recorded, so it is not unnoticed.
+                self.unfinished_band_rims.append({"loop": loop.index, "reason": f"{type(error).__name__}: {error}"})
+                continue
+            rows.append({"loop": loop.index, "coedge": coedge.index, "pcurve": None,
+                         "max_deviation_mm": maximum, "tolerance_mm": self.tolerance,
+                         "source_edge_bound": None})
+        return rows
 
     def _record_marks(self):
         """Where the record lists and UV counters stand, to undo a trial."""

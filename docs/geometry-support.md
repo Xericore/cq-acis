@@ -111,6 +111,14 @@ profile on a spline surface is saved. The same incidence, closure and
 orientation checks apply. A single face with a free edge stays
 `geometry.sewing_no_shell`.
 
+A cylinder or cone band between two full circles is cut from its surface at the
+heights of the two circles, so an isocircle replaces each source circle.
+`pcurve_checks` holds one row per rim with the largest distance measured between
+the unchanged source circle and that isocircle, and the model resolution as its
+limit. The band also accepts a rim whose height varies by up to ten times the
+model resolution; its row then reports a deviation above the limit. A rim whose
+check does not finish has no row.
+
 A circular cylinder or cone band with holes gets its seam on a generator that
 keeps clear of every source vertex and every hole. Holes at different heights
 can together cover the full turn, so that no such generator exists. Only then
