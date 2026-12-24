@@ -327,6 +327,8 @@ class CadQueryConverter:
         self.periodic_seam_faces: list[dict] = []
         self.periodic_patch_faces: list[dict] = []
         self.knot_period_faces: list[dict] = []
+        # Spline faces built from an outer loop that the source does not list first (_bspline_face_from_outer_loop).
+        self.reordered_loop_faces: list[dict] = []
         self.revolution_hole_faces: list[dict] = []
         self.periodic_seam_refusals: list[dict] = []
         # Sphere faces rebuilt on a qualified chart of the same sphere (_sphere_charts), and refusals.
@@ -3336,10 +3338,9 @@ class CadQueryConverter:
             result.SetVPeriodic()
         return result
 
-    def _bspline_face(self, face, surface, loops, placement):
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    def _bspline_support(self, surface, placement):
+        """The placed spline surface of a face, with the saved UV bounds that apply to its trims."""
         from OCP.Geom import Geom_RectangularTrimmedSurface
-        from OCP.TopoDS import TopoDS
         from types import SimpleNamespace
         ocp_surface = self._bspline_geometry(surface, placement)
         bounds = tuple(bound if bound is not None else knot
@@ -3355,10 +3356,15 @@ class CadQueryConverter:
             bounded = False
         if bounded:
             ocp_surface = Geom_RectangularTrimmedSurface(ocp_surface, *bounds)
-        geometry = SimpleNamespace(surface=ocp_surface, radius=1., tolerance=self.tolerance,
-                                   uv_bounds=bounds if bounded else None, source_surface=surface.index, source_geometry=surface)
+        return SimpleNamespace(surface=ocp_surface, radius=1., tolerance=self.tolerance,
+                               uv_bounds=bounds if bounded else None, source_surface=surface.index, source_geometry=surface)
+
+    def _bspline_face(self, face, surface, loops, placement):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
+        geometry = self._bspline_support(surface, placement)
         wires = tuple(self._wire(loop, placement, geometry) for loop in loops)
-        builder = BRepBuilderAPI_MakeFace(ocp_surface, wires[0].wrapped, True)
+        builder = BRepBuilderAPI_MakeFace(geometry.surface, wires[0].wrapped, True)
         if len(wires) > 1:
             # The builder turns the first wire around when it bounds the
             # outside (a face reversed against its surface); the loops added
@@ -3373,11 +3379,90 @@ class CadQueryConverter:
             raise CadQueryConversionError("B-spline face trim failed")
         result = self.cq.Face(builder.Face())
         self._move_into_knot_period(face, result)
-        if bounded:
+        if geometry.uv_bounds is not None:
             self.bounded_surface_faces.append({"face": face.index, "surface": surface.index,
-                "uv_bounds": bounds, "loops": [loop.index for loop in loops],
+                "uv_bounds": geometry.uv_bounds, "loops": [loop.index for loop in loops],
                 "method": "unchanged spline chart; complete projected trim bounds checked"})
         return self._reverse_face(result) if face.reversed != surface.reversed else result
+
+    def _bspline_face_from_outer_loop(self, face, surface, loops, placement):
+        """The face built again from its outer loop, when the source lists a hole first; ``None`` if not proven.
+
+        The source does not promise that the outer loop comes first. The
+        kernel turns a hole that is given first into an outer boundary, and
+        every other loop follows that turn. Here the outer loop is found in
+        the chart (``_outer_chart_loop``) and every loop keeps its source
+        direction, so the face lies on the side the coedges say. The kernel's
+        validity check, unchanged, then proves the rest in the chart: every
+        loop closes there (none winds around the surface), no two loops cross
+        or touch, every other loop lies inside the outer one, and none lies
+        inside another. As for a face that lists its outer loop first, that
+        check does not see a single closed edge that crosses itself right
+        beside its own join. A mirroring placement turns the chart normal
+        against the source normal; that side is not proven here and is left
+        refused.
+
+        The first construction, and a repair tried on it, may have changed its
+        edges in place, so the wires are built anew. They repeat the records
+        of the first ones, which are kept once.
+        """
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
+        if len(loops) < 2 or placement.orientation_sign < 0:
+            return None
+        flip = face.reversed != surface.reversed
+
+        def rebuild():
+            geometry = self._bspline_support(surface, placement)
+            wires = tuple(self._wire(loop, placement, geometry) for loop in loops)
+            outer = self._outer_chart_loop(wires, geometry.surface, flip)
+            if not outer:
+                return None  # No proven outer loop, or it is first already: the face is invalid for another reason.
+            # A face that is flipped below gets every loop reversed here, so that the flip restores the source senses.
+            natural = [TopoDS.Wire_s(wire.wrapped.Reversed()) if flip else wire.wrapped for wire in wires]
+            builder = BRepBuilderAPI_MakeFace(geometry.surface, natural.pop(outer), False)
+            for wire in natural:
+                builder.Add(wire)
+            builder.Build()
+            if not builder.IsDone():
+                return None
+            result = self.cq.Face(builder.Face())
+            self._move_into_knot_period(face, result)
+            return (outer, result) if result.isValid() else None
+
+        try:
+            found = self._trial(rebuild)
+        except Exception:  # OCP raises unrelated Standard_* classes.
+            found = None
+        if found is None:
+            return None
+        outer, result = found
+        self.reordered_loop_faces.append({
+            "face": face.index, "outer_loop": loops[outer].index, "position": outer,
+            "method": "outer loop found by its chart sense; unchanged loops and senses"})
+        return self._reverse_face(result) if flip else result
+
+    def _outer_chart_loop(self, wires, surface, flip):
+        """Position of the one wire that is the outer loop of a face in its chart, or ``None``.
+
+        The face lies to the left of its loops seen from its own normal: its
+        outer loop runs counterclockwise in the chart and every other loop
+        clockwise, all of them the other way round when the face looks against
+        the surface (``flip``). The outer loop is no wider than a period: a
+        wider one can overlap itself on the surface, which a check made in
+        the chart does not see.
+        """
+        charts = [self._wire_chart(wire, surface) for wire in wires]
+        if any(chart is None or not chart[3] for chart in charts):
+            return None
+        found = [index for index, chart in enumerate(charts) if (chart[3] > 0) != flip]
+        if len(found) != 1:
+            return None
+        lower, upper = charts[found[0]][:2]
+        if (surface.IsUPeriodic() and upper[0] - lower[0] > surface.UPeriod() + 1e-9
+                or surface.IsVPeriodic() and upper[1] - lower[1] > surface.VPeriod() + 1e-9):
+            return None
+        return found[0]
 
     def _move_into_knot_period(self, source_face, result) -> None:
         """Translate a face that lies wholly in another period of a periodic spline into its knot period.
@@ -3495,6 +3580,11 @@ class CadQueryConverter:
             # Fallback only: a sphere face the default chart leaves invalid (_sphere_charts).
             from ._sphere_charts import sphere_face_on_qualified_chart
             result = sphere_face_on_qualified_chart(self, face, surface, loops, placement, result)
+        if not result.isValid() and isinstance(surface, BSplineSurfaceEntity):
+            # Fallback only: a spline face that is still invalid after the heal above may list a hole first.
+            reordered = self._bspline_face_from_outer_loop(face, surface, loops, placement)
+            if reordered is not None:
+                result = reordered
         if not result.isValid():
             raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
         if healed and self._loop_senses_kept:
