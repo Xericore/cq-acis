@@ -163,7 +163,8 @@ class SeamChecks(unittest.TestCase):
         c = a.CadQueryConverter(model, backend='occt')
         return c, c._face(model.entities[0], _Placement(None, 1.))
 
-    def assert_qualified_seam(self, c, model, face, area, holes, radial_sign=1., normal_at=None, edge_limit=None):
+    def assert_qualified_seam(self, c, model, face, area, holes, radial_sign=1., normal_at=None, edge_limit=None,
+                              crossed=0):
         from OCP.BRep import BRep_Tool
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
         from OCP.BRepExtrema import BRepExtrema_DistShapeShape
@@ -174,21 +175,22 @@ class SeamChecks(unittest.TestCase):
         properties = GProp_GProps()
         BRepGProp.SurfaceProperties_s(face.wrapped, properties, 1e-10)  # adaptive: spline UV boundaries
         self.assertAlmostEqual(properties.Mass(), area, delta=1e-5)
-        self.assertEqual(len(face.Wires()), 1 + holes)
+        self.assertEqual(len(face.Wires()), 1 + holes - crossed)
         record = c.periodic_seam_faces[-1]
         self.assertEqual(record['face'], 0)
         self.assertEqual(record['holes'], holes)
-        self.assertEqual(record['seam_edges'], 1)
+        self.assertEqual(record['seam_edges'], 1 + crossed)
         self.assertGreaterEqual(record['seam_clearance_mm'], 100 * c.tolerance)
         seams = [e for e in face.Edges() if BRep_Tool.IsClosed_s(e.wrapped, face.wrapped)]
-        self.assertEqual(len(seams), 1)
+        self.assertEqual(len(seams), 1 + crossed)
         points = [e.location for e in model.entities if isinstance(e, a.PointEntity)]
         for p in points:
             self.assertTrue(any(math.dist(v.toTuple(), (p.x, p.y, p.z)) < c.tolerance for v in face.Vertices()))
             vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(p.x, p.y, p.z)).Vertex()
-            distance = BRepExtrema_DistShapeShape(vertex, seams[0].wrapped)
-            self.assertTrue(distance.IsDone())
-            self.assertGreaterEqual(distance.Value(), record['seam_clearance_mm'] * (1 - 1e-9))
+            for seam in seams:
+                distance = BRepExtrema_DistShapeShape(vertex, seam.wrapped)
+                self.assertTrue(distance.IsDone())
+                self.assertGreaterEqual(distance.Value(), record['seam_clearance_mm'] * (1 - 1e-9))
         # A source edge keeps its own tolerance (a stored fit's saved fit tolerance widens it); the seam is exact.
         limit = c.tolerance if edge_limit is None else edge_limit
         self.assertTrue(all(BRep_Tool.Tolerance_s(e.wrapped) <= math.nextafter(c.tolerance, math.inf)
@@ -281,14 +283,16 @@ class PeriodicSeamTests(SeamChecks):
                                        radial_sign=-1. if reversed_face else 1.,
                                        normal_at=((-radius, 0., 1.), (-1., 0., 0.)))
 
-    def test_no_seam_parameter_clear_of_every_hole_fails_closed(self):
+    def test_three_holes_that_leave_no_free_generator_are_seamed_across_one_of_them(self):
         radius = 2.
         m = FaceModel(cylinder_surface(radius))
         full_rim(m, 0., radius, False)
         full_rim(m, 10., radius, True)
         for u1, u2, z in ((.2, 2.4, 1.), (2.2, 4.4, 3.), (4.2, 6.5, 5.)):  # together they cover every u
             window(m, lambda z: radius, u1, u2, z, z + 1.)
-        self.assert_refused(m.model(), 'seam parameter')
+        model = m.model()
+        c, face = self.convert(model)
+        self.assert_qualified_seam(c, model, face, radius * (2 * math.pi * 10. - 2.2 - 2.2 - 2.3), 3, crossed=1)
 
     def test_winding_mismatch_fails_closed(self):
         radius = 2.

@@ -2,7 +2,8 @@
 
 ``periodic_seam_face`` extends this to circular cylinder and cone faces with any loop count and any
 boundary curve (two opposite rim windings plus non-winding holes), with a seam parameter clear of every source
-vertex and hole; a face it does not qualify stays ``geometry.face_invalid``.
+vertex and hole. When the holes together cover the full turn, the seam crosses some of them instead. A face it does
+not qualify stays ``geometry.face_invalid``.
 """
 from __future__ import annotations
 
@@ -432,6 +433,13 @@ def _check_seam_boundaries(converter, result, surface, boundaries):
 _SEAM_CLEARANCE_FACTOR = 100.0
 # Exact-inverse UV samples per edge; the count doubles until the UV curve meets the edge's own tolerance.
 _UV_SAMPLES = (33, 65, 129, 257, 513, 1025, 2049)
+# Largest relative difference between the area of a face whose seam crosses holes and that of its 3D source loops.
+# The face area is integrated to 1e-9, and the interpolated UV curves add about as much; both stay well below this.
+_LOOP_AREA_TOLERANCE = 1e-7
+# Nodes and weights of the five-point Gauss-Legendre rule on [-1, 1].
+_GAUSS = ((0., 128 / 225),
+          *((side * math.sqrt(5 - 2 * math.sqrt(10 / 7)) / 3, (322 + 13 * math.sqrt(70)) / 900) for side in (-1, 1)),
+          *((side * math.sqrt(5 + 2 * math.sqrt(10 / 7)) / 3, (322 - 13 * math.sqrt(70)) / 900) for side in (-1, 1)))
 
 
 class _Refusal(Exception):
@@ -450,6 +458,9 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
     all in their source orientation or (a reversed-sense source) all turned into the chart's own sense, as an
     unseamed face leaves BRepLib_MakeFace; the caller applies the face sense. Anything else returns None (the
     caller's geometry.face_invalid) and is recorded in ``converter.periodic_seam_refusals``.
+
+    Only when the holes leave no such parameter, the seam crosses holes: see ``_crossing_parameter``. Such a face
+    must also pass ``_check_boundary_contacts``, and its area must be that of the 3D source loops.
 
     A face bounded by stored fits is first left to ``_heal_approximated_face`` exactly as before: copies of its
     wires wait in ``converter._deferred_periodic_seams`` until ``_face`` calls ``periodic_seam_after_heal``.
@@ -919,6 +930,75 @@ def _free_parameter(intervals):
     return (start + width / 2) % two_pi
 
 
+def _crossing_parameter(loops, holes, chart, clearance):
+    """The seam parameter of a band whose holes leave no generator free, or None.
+
+    The seam may run through holes, but keeps the clearance from every source vertex and from both turning points
+    in u of every hole, so that it passes from one side of a hole to the other. Of the gaps left the widest is taken.
+    """
+    forbidden = []
+    for loop in loops:
+        for u, v in loop['vertices']:
+            half = clearance / chart.radius(v)
+            forbidden.append((u - half, u + half))
+    for hole in holes:
+        half = clearance / min(chart.radius(v) for _, v in hole['samples'])
+        forbidden.extend((u - half, u + half) for u in hole['span'])
+    return _free_parameter(forbidden)
+
+
+def _source_loop_area(sources, surface, natural):
+    """The area the source loops enclose on the support, from their 3D curves alone.
+
+    With r(v) the radius at v, the area is the integral of r dv du over the face, by Green's theorem the integral of
+    -(F(v) - F(v0)) du over its boundary, F' = r. The loops wind as often forward as back, so v0 is free; a point of
+    the boundary keeps the terms small. du comes from the tangent, so no angle is unwrapped and no curve is sampled
+    into a polygon. Positive for loops that run counterclockwise in the chart round the band (``natural``).
+    """
+    from OCP.GeomAbs import GeomAbs_CN
+    from OCP.GeomAdaptor import GeomAdaptor_Curve
+    from OCP.TColStd import TColStd_Array1OfReal
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.gp import gp_Pnt, gp_Vec
+    chart = _Chart(surface)
+    _, origin = chart.inverse(sources[0]['curve'].Value(sources[0]['first']))
+    point, tangent = gp_Pnt(), gp_Vec()
+
+    def panel(curve, low, high):
+        """The integral over one panel, and that of its absolute value."""
+        total = size = 0.
+        middle, half = (low + high) / 2, (high - low) / 2
+        for node, weight in _GAUSS:
+            curve.D1(middle + half * node, point, tangent)
+            d = (point.X() - chart.origin[0], point.Y() - chart.origin[1], point.Z() - chart.origin[2])
+            along = (tangent.X(), tangent.Y(), tangent.Z())
+            x, y, z = (_dot(d, axis) for axis in chart.axes)
+            dx, dy = (_dot(along, axis) for axis in chart.axes[:2])
+            v = z / chart.cos
+            value = weight * half * (v - origin) * chart.radius((v + origin) / 2) * (x * dy - y * dx) / (x * x + y * y)
+            total += value
+            size += abs(value)
+        return total, size
+
+    spans = []
+    for source in sources:
+        adaptor = GeomAdaptor_Curve(source['curve'], source['first'], source['last'])
+        knots = TColStd_Array1OfReal(1, adaptor.NbIntervals(GeomAbs_CN) + 1)
+        adaptor.Intervals(knots, GeomAbs_CN)
+        sense = 1. if (source['orientation'] == TopAbs_REVERSED) == natural else -1.
+        spans.extend((sense, source['curve'], knots.Value(i), knots.Value(i + 1)) for i in range(1, knots.Length()))
+    previous = None
+    for halvings in range(10):
+        parts = 2 ** halvings
+        panels = [(sense, *panel(curve, low + (high - low) * i / parts, low + (high - low) * (i + 1) / parts))
+                  for sense, curve, low, high in spans for i in range(parts)]
+        area = math.fsum(sense * total for sense, total, _ in panels)
+        if previous is not None and abs(area - previous) <= 1e-10 * math.fsum(size for _, _, size in panels):
+            return area
+        previous = area
+    raise ValueError('the area of the source loops does not converge')
+
+
 def _compose_periodic_seam(converter, wires, geometry):
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepTools import BRepTools_WireExplorer
@@ -1026,14 +1106,25 @@ def _compose_periodic_seam(converter, wires, geometry):
         half = clearance / min(chart.radius(v) for _, v in hole['samples'])
         forbidden.append((hole['span'][0] - half, hole['span'][1] + half))
     theta = _free_parameter(forbidden)
+    crossing = theta is None and bool(holes)
+    if crossing:
+        theta = _crossing_parameter(loops, holes, chart, clearance)
     if theta is None:
         raise _Refusal('no seam parameter clear of every source vertex and hole')
+    if crossing:
+        _check_boundary_contacts(converter, wires)
 
+    crossed = 0
     for loop in loops:
         anchor = loop['span'][0] if not loop['winding'] else loop['vertices'][0][0]
         shift = theta + (anchor - theta) % two_pi - anchor
         if not loop['winding'] and loop['span'][1] + shift >= theta + two_pi:
-            raise _Refusal('a hole crosses the seam parameter')
+            if not crossing:
+                raise _Refusal('a hole crosses the seam parameter')
+            turns = [math.floor((u + shift - theta) / two_pi) for u, _ in loop['samples']]
+            if sum(abs(turns[i] - turns[i - 1]) for i in range(len(turns))) != 2:
+                raise _Refusal('a hole meets the seam parameter more than twice')
+            crossed += 1
         for use in loop['uses']:
             use['pcurve'].Translate(gp_Vec2d(shift, 0.))
             edge = use['edge']
@@ -1072,9 +1163,16 @@ def _compose_periodic_seam(converter, wires, geometry):
     # caller applies the face sense (``_cone_face``: face.reversed against the sign of cos).
     result = converter.cq.Face(TopoDS.Face_s(faces[0]))
     try:
-        _settle_seam(converter, result, surface, theta)
+        _settle_seam(converter, result, surface, theta, 1 + crossed)
         proof = _check_periodic_seam(converter, result, surface, sources, natural, len(holes), clearance,
-                                     widest, [v for wire in wires for v in wire.Vertices()])
+                                     widest, [v for wire in wires for v in wire.Vertices()], crossed=crossed)
+        if crossing:
+            # A check that uses neither the UV curves nor their samples. A wrong count of the crossings shows in the
+            # faces, seam pieces and wires above, not in the area.
+            expected = _source_loop_area(sources, surface, natural)
+            if not abs(proof['area_mm2'] - expected) <= _LOOP_AREA_TOLERANCE * expected:
+                raise ValueError(f"the area {proof['area_mm2']!r} is not that of the source loops {expected!r}")
+            proof.update(holes_on_the_seam=crossed, source_loop_area_mm2=expected)
     except ValueError as error:
         raise _Refusal(f'seam verification: {error}') from error
     proof.update(surface='cone' if chart.cone else 'cylinder', holes=len(holes), seam_parameter=theta,
@@ -1083,7 +1181,19 @@ def _compose_periodic_seam(converter, wires, geometry):
     return result, proof
 
 
-def _settle_seam(converter, result, surface, theta):
+def _seam_pairs(uses):
+    """The uses of the seam edges, grouped by edge."""
+    pairs = []
+    for use in uses:
+        pair = next((pair for pair in pairs if pair[0].IsSame(use)), None)
+        if pair is None:
+            pairs.append([use])
+        else:
+            pair.append(use)
+    return pairs
+
+
+def _settle_seam(converter, result, surface, theta, pieces_expected=1):
     """Give the generated seam its exact 3D iso-line and the source precision, and align split trim clocks.
 
     ComposeShell builds the seam's 3D curve by approximation at OCCT's default 1e-5, computes the split
@@ -1095,14 +1205,9 @@ def _settle_seam(converter, result, surface, theta):
     then checked independently by ``_check_periodic_seam`` and BRepCheck.
     """
     from OCP.BRep import BRep_Builder, BRep_Tool
-    from OCP.Geom import Geom_Line
-    from OCP.Geom2d import Geom2d_Line
-    from OCP.ShapeFix import ShapeFix_ShapeTolerance
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
-    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Vec
 
     builder = BRep_Builder()
     face = result.wrapped
@@ -1139,8 +1244,24 @@ def _settle_seam(converter, result, surface, theta):
                 builder.SameRange(edge, True)
             if not BRep_Tool.SameParameter_s(edge):
                 builder.SameParameter(edge, True)
-    if len(seams) != 2 or not seams[0].IsSame(seams[1]):
+    pairs = _seam_pairs(seams)
+    if len(pairs) != pieces_expected or any(len(pair) != 2 for pair in pairs):
         return
+    for pair in pairs:
+        _settle_seam_piece(converter, face, surface, theta, pair)
+
+
+def _settle_seam_piece(converter, face, surface, theta, seams):
+    """One seam edge, given by its two uses."""
+    from OCP.BRep import BRep_Builder, BRep_Tool
+    from OCP.Geom import Geom_Line
+    from OCP.Geom2d import Geom2d_Line
+    from OCP.ShapeFix import ShapeFix_ShapeTolerance
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Vec
+
+    builder = BRep_Builder()
     seam = seams[0]
     first, last = BRep_Tool.Range_s(seam, face)
     lines = [BRep_Tool.CurveOnSurface_s(use, face, 0., 0.) for use in seams]
@@ -1162,7 +1283,10 @@ def _settle_seam(converter, result, surface, theta):
     ShapeFix_ShapeTolerance().SetTolerance(seam, converter.tolerance, TopAbs_EDGE)
 
 
-def _check_periodic_seam(converter, result, surface, sources, natural, holes, clearance, widest, source_vertices):
+def _check_periodic_seam(converter, result, surface, sources, natural, holes, clearance, widest, source_vertices,
+                         crossed=0):
+    """Verify the seamed face against its sources. ``crossed`` of the ``holes`` lie on the seam: each adds one piece
+    to the seam and is part of the outer wire."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepGProp import BRepGProp
@@ -1216,31 +1340,35 @@ def _check_periodic_seam(converter, result, surface, sources, natural, holes, cl
         maximum = max(maximum, distance)
         if BRep_Tool.Tolerance_s(edge) > math.nextafter(source['limit'], math.inf):
             raise ValueError('edge tolerance was enlarged')
-    if len(seams) != 2 or not seams[0].IsSame(seams[1]) or seams[0].Orientation() == seams[1].Orientation():
-        raise ValueError('expected one chart seam with two opposite uses')
-    seam = seams[0]
-    if BRep_Tool.Curve_s(seam, 0., 0.) is None:
-        BRepLib.BuildCurve3d_s(seam, tolerance)
-    seam_curve = BRep_Tool.Curve_s(seam, 0., 0.)
-    first, last = BRep_Tool.Range_s(seam)
-    for use in seams:
-        pc = BRep_Tool.CurveOnSurface_s(use, result.wrapped, 0., 0.)
-        if seam_curve is None or pc is None or BRep_Tool.Range_s(use, result.wrapped) != (first, last):
-            raise ValueError('seam without a 3D curve, a UV curve or a consistent trim clock')
-        distance = deviation(seam_curve, pc, surface, first, last)
-        if not math.isfinite(distance) or distance > tolerance:
-            raise ValueError('seam UV curve exceeds source precision')
-        maximum = max(maximum, distance)
-    if BRep_Tool.Tolerance_s(seam) > math.nextafter(tolerance, math.inf):
-        raise ValueError(f'seam tolerance {BRep_Tool.Tolerance_s(seam)!r} exceeds source precision '
-                         f'(curve {seam_curve.DynamicType().Name()}, max deviation {maximum!r})')
+    pairs = _seam_pairs(seams)
+    if len(pairs) != 1 + crossed or any(
+            len(pair) != 2 or pair[0].Orientation() == pair[1].Orientation() for pair in pairs):
+        raise ValueError('expected one chart seam with two opposite uses' if not crossed else
+                         f'expected a chart seam of {1 + crossed} pieces with two opposite uses each')
+    for pair in pairs:
+        seam = pair[0]
+        if BRep_Tool.Curve_s(seam, 0., 0.) is None:
+            BRepLib.BuildCurve3d_s(seam, tolerance)
+        seam_curve = BRep_Tool.Curve_s(seam, 0., 0.)
+        first, last = BRep_Tool.Range_s(seam)
+        for use in pair:
+            pc = BRep_Tool.CurveOnSurface_s(use, result.wrapped, 0., 0.)
+            if seam_curve is None or pc is None or BRep_Tool.Range_s(use, result.wrapped) != (first, last):
+                raise ValueError('seam without a 3D curve, a UV curve or a consistent trim clock')
+            distance = deviation(seam_curve, pc, surface, first, last)
+            if not math.isfinite(distance) or distance > tolerance:
+                raise ValueError('seam UV curve exceeds source precision')
+            maximum = max(maximum, distance)
+        if BRep_Tool.Tolerance_s(seam) > math.nextafter(tolerance, math.inf):
+            raise ValueError(f'seam tolerance {BRep_Tool.Tolerance_s(seam)!r} exceeds source precision '
+                             f'(curve {seam_curve.DynamicType().Name()}, max deviation {maximum!r})')
     wires = TopExp_Explorer(result.wrapped, TopAbs_WIRE)
     count = 0
     while wires.More():
         count += 1
         wires.Next()
-    if count != 1 + holes:
-        raise ValueError(f'{count} wires for two rims and {holes} holes: a hole was merged or split')
+    if count != 1 + holes - crossed:
+        raise ValueError(f'{count} wires for two rims and {holes - crossed} holes: a hole was merged or split')
     for source, intervals in zip(sources, spans):
         _check_complete_trim(source['curve'], source['first'], source['last'], intervals)
     vertices = result.Vertices()
@@ -1248,10 +1376,11 @@ def _check_periodic_seam(converter, result, surface, sources, natural, holes, cl
     for vertex in source_vertices:
         if not any(math.dist(vertex.toTuple(), other.toTuple()) <= tolerance for other in vertices):
             raise ValueError('source vertex was removed or moved')
-        distance = BRepExtrema_DistShapeShape(vertex.wrapped, seam)
-        if not distance.IsDone() or distance.Value() < clearance:
-            raise ValueError('the seam is not clear of a source vertex')
-        nearest = min(nearest, distance.Value())
+        for seam, _ in pairs:
+            distance = BRepExtrema_DistShapeShape(vertex.wrapped, seam)
+            if not distance.IsDone() or distance.Value() < clearance:
+                raise ValueError('the seam is not clear of a source vertex')
+            nearest = min(nearest, distance.Value())
     if any(BRep_Tool.Tolerance_s(v.wrapped) > math.nextafter(widest, math.inf) for v in vertices):
         raise ValueError('vertex tolerance was enlarged')
     # Adaptive integration: the fixed-order area of a face bounded by many-span spline UV curves can be far off.
@@ -1262,7 +1391,7 @@ def _check_periodic_seam(converter, result, surface, sources, natural, holes, cl
     if not valid or not math.isfinite(area) or area <= 0:
         raise ValueError(f'the seamed face is not a valid bounded face (valid {valid}, area {area!r}; '
                          f'{_check_statuses(result)})')
-    return dict(source_edges=len(sources), physical_edges=sum(map(len, spans)), seam_edges=1,
+    return dict(source_edges=len(sources), physical_edges=sum(map(len, spans)), seam_edges=len(pairs),
                 max_deviation_mm=maximum, tolerance_mm=tolerance, min_vertex_seam_distance_mm=nearest,
                 area_mm2=area, source_limits_mm=[source['limit'] for source in sources])
 

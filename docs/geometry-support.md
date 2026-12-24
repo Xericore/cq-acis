@@ -111,6 +111,18 @@ profile on a spline surface is saved. The same incidence, closure and
 orientation checks apply. A single face with a free edge stays
 `geometry.sewing_no_shell`.
 
+A circular cylinder or cone band with holes gets its seam on a generator that
+keeps clear of every source vertex and every hole. Holes at different heights
+can together cover the full turn, so that no such generator exists. Only then
+the seam crosses holes: it keeps clear of every source vertex and of both
+turning points of every hole, and it must cross a hole exactly twice. Each
+crossed hole adds one seam piece and becomes part of the outer wire. The checks
+of the seam apply to every piece. In addition the boundary loops must not touch,
+and the area of the face must equal the area computed from the 3D source loops.
+`periodic_seam_faces` then records `holes_on_the_seam`, the number of
+`seam_edges` and `source_loop_area_mm2`. When the widest gap that is left would
+cross a hole more than twice, the face is refused.
+
 ## Sewing at the model resolution (unreleased)
 
 Faces are sewn at OCCT's default tolerance, 1e-6 mm. The repair of a face on a
@@ -319,7 +331,7 @@ converted before converts to the same shape.
   moving a point of it, so the chart is turned until the seam passes between
   the holes; each hole is then placed in the chart by whole periods. The rims
   come from the chart and not from a source loop, so the direction of a hole is
-  read from the chart. The face is refused, as before, when the holes leave the
+  read from the chart. This construction refuses a face when the holes leave the
   seam no free generator, when a hole reaches past a rim, or when a loop that
   is not a rim winds around the axis. Faces with saved UV curves or saved
   chart bounds are not handled. Recorded in `revolution_hole_faces`.

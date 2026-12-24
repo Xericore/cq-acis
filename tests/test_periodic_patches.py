@@ -272,12 +272,20 @@ class RimsWithHolesTests(unittest.TestCase):
         holes = tuple((start, start + .9, 2., 3.) for start in (0., 1., 2., 3., 4., 5.3))
         self.check(band(self.BOTTOM, self.TOP, holes), holes, turned=True)
 
-    def test_holes_all_round_or_past_a_rim_are_still_refused(self):
-        # Every generator of the cylinder meets one of the two holes.
-        overlapping = ((0., 3.5, 1., 2.), (3., 6.5, 3., 4.))
+    def test_holes_all_round_are_left_to_the_seam_that_crosses_one(self):
+        # Every generator of the cylinder meets one of the two holes: this construction has no place for its seam.
+        holes = ((0., 3.5, 1., 2.), (3., 6.5, 3., 4.))
+        converter, face = self.convert(band(self.BOTTOM, self.TOP, holes))
+        self.assertTrue(face.isValid())
+        self.assertAlmostEqual(face.Area(), self.whole() - sum(map(area, holes)), delta=1e-6)
+        self.assertEqual(converter.revolution_hole_faces, [])
+        (record,) = converter.periodic_seam_faces
+        self.assertEqual((record['holes'], record['holes_on_the_seam'], record['seam_edges']), (2, 1, 2))
+
+    def test_a_hole_of_a_full_turn_or_past_a_rim_is_still_refused(self):
         closed = ((0., 2 * math.pi - 1e-9, 2., 3.),)
         past = ((1., 1.5, 5., 7.),)
-        for holes in (overlapping, closed, past):
+        for holes in (closed, past):
             with self.subTest(holes=holes):
                 source = band(self.BOTTOM, self.TOP, holes)
                 converter = a.CadQueryConverter(source)
