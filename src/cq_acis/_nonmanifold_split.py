@@ -40,8 +40,8 @@ Here, before today's sewing and only for a shell with a source edge of more than
   body's it replaces, element by element, and checked afterwards per body), no ShapeFix / SameParameter call runs.
   BRepMesh therefore discretises the loop once and a mesh consumer can weld it into 4-triangle edges.
 * **Accepted** only if every final shell is valid, closed and oriented (the existing ``_check_shell_closure``), keeps
-  the as-built orientation of every face, encloses a finite positive volume as oriented, and ``Solid.makeSolid`` and
-  the compound of the solids (what ``_lump`` builds) are valid with the same positive volumes.
+  the as-built orientation of every face, encloses a finite positive volume as oriented, and the solids and their
+  compound (what ``_lump`` builds) are valid with the same positive volumes.
 
 Fail closed: any other outcome, or any exception (OCC ``Standard_Failure`` included), refuses the whole split; the
 attempt's closure records are cut back, the reason is recorded in ``converter.nonmanifold_split_refusals`` and today's
@@ -240,7 +240,9 @@ def _attempt(converter, shell, faces, built, rings, bodies):
             raise _Refused(f"body {b}: volume {volume!r} is not positive")
         volumes.append(volume)
         wrapped.append(converter.cq.Shell(shells[b]))
-    solids = [converter.cq.Solid.makeSolid(component) for component in wrapped]  # as _lump builds them
+    from ._sewn_orientation import solid_of_shell
+    named = [(face.index, one) for face, one in zip(faces, built)]
+    solids = [solid_of_shell(converter.cq, component, named)[0] for component in wrapped]  # as _lump builds them
     for b, (solid, volume) in enumerate(zip(solids, volumes)):
         solid_volume = solid.Volume()
         if not (solid.isValid() and math.isfinite(solid_volume)

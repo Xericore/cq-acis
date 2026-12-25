@@ -87,24 +87,15 @@ def same_sense_joins(built, rings, result):
 def _joins(built, result):
     """[((face, face), whether both use the edge in the same sense), ...] for every edge that two faces of ``result``
     share. The faces are named by their source index and taken with the orientation they were built with: sewing turns
-    faces around to orient a shell. A face keeps its surface through sewing, which tells where it came from."""
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    faces around to orient a shell."""
+    from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
     from OCP.TopTools import TopTools_IndexedMapOfShape
-    surfaces = [(index, BRep_Tool.Surface_s(TopoDS.Face_s(face.wrapped)), face.wrapped.Orientation())
-                for index, face in built]
     edges, uses = TopTools_IndexedMapOfShape(), {}
-    explorer = TopExp_Explorer(result.wrapped, TopAbs_FACE)
-    while explorer.More():
-        face = TopoDS.Face_s(explorer.Current())
-        explorer.Next()
-        surface = BRep_Tool.Surface_s(face)
-        origin = [(index, orientation) for index, other, orientation in surfaces if other is surface]
-        if len(origin) != 1:
+    for face, origin in traced_faces(built, result):
+        if origin is None:
             continue
-        (index, orientation), = origin
+        index, orientation = origin
         boundary = TopExp_Explorer(face.Oriented(orientation), TopAbs_EDGE)
         while boundary.More():
             edge = boundary.Current()
@@ -116,6 +107,25 @@ def _joins(built, result):
             (one, sense), (two, other) = owners
             joins.append(((one, two), sense == other))
     return joins
+
+
+def traced_faces(built, result):
+    """[(face, (source index, orientation it was built with)), ...] for the faces of ``result``. A face keeps its surface
+    through sewing, which tells where it came from; ``None`` stands for a face without exactly one origin."""
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    surfaces = [(index, BRep_Tool.Surface_s(TopoDS.Face_s(face.wrapped)), face.wrapped.Orientation())
+                for index, face in built]
+    faces, explorer = [], TopExp_Explorer(result.wrapped, TopAbs_FACE)
+    while explorer.More():
+        face = TopoDS.Face_s(explorer.Current())
+        explorer.Next()
+        surface = BRep_Tool.Surface_s(face)
+        origins = [(index, orientation) for index, other, orientation in surfaces if other is surface]
+        faces.append((face, origins[0] if len(origins) == 1 else None))
+    return faces
 
 
 def source_pairs(converter, faces, rings):

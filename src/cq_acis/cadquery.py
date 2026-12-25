@@ -405,6 +405,9 @@ class CadQueryConverter:
         # Shells sewn again in source pairs at their four-coedge edges (_paired_rings), and refusals.
         self.paired_ring_shells: list[dict] = []
         self.paired_ring_refusals: list[dict] = []
+        # Shells used as sewn although the kernel turned them inside out (_sewn_orientation).
+        self.shells_as_sewn: list[dict] = []
+        self._built_faces: dict[int, list] = {}  # source shell index: its (source index, converted face) pairs
         self._extension_native = None
         self._geometry_cache = {}
         self._topology_views = {}
@@ -3999,6 +4002,7 @@ class CadQueryConverter:
         sewn_before = len(self._sewn_faces)
         try:
             built = [(face.index, self._face(face, placement)) for face in faces]
+            self._built_faces[shell.index] = built
             # Only a shell with a source edge of more than 2 coedges is split, before
             # sewing; a refusal (None) continues on the sewing path unchanged (_nonmanifold_split).
             from ._nonmanifold_split import nonmanifold_rings, split_nonmanifold_shell
@@ -4266,6 +4270,14 @@ class CadQueryConverter:
         self.shell_closure_checks.append(dict(shell=shell_index, component=component_index,
             flag_was_closed=was_closed, method="OCCT edge incidence, closure and orientation"))
 
+    def _solid(self, component, shell: ShellEntity):
+        """The solid of one closed component of a converted source shell."""
+        from ._sewn_orientation import solid_of_shell
+        solid, as_sewn = solid_of_shell(self.cq, component, self._built_faces.get(shell.index, ()))
+        if as_sewn:
+            self.shells_as_sewn.append({"shell": shell.index, "faces": len(component.Faces())})
+        return solid
+
     def _lump(self, lump: LumpEntity, placement: _Placement):
         shells = self._linked_entities(
             lump.shell,
@@ -4292,13 +4304,14 @@ class CadQueryConverter:
                 "are not supported"
             )
         try:
-            if len(outer_shells) == 1:
-                result = self.cq.Solid.makeSolid(outer_shells[0])
-                if cavity_shells:
-                    result = self._add_cavities(result, cavity_shells)
+            if cavity_shells:
+                # The orientation fix of all shells together decides here, as before.
+                result = self._add_cavities(self.cq.Solid.makeSolid(outer_shells[0]), cavity_shells)
+            elif len(outer_shells) == 1:
+                result = self._solid(outer_shells[0], shells[0])
             else:
                 solids = tuple(
-                    self.cq.Solid.makeSolid(component)
+                    self._solid(component, shells[0])
                     for component in outer_shells
                 )
                 result = self.cq.Compound.makeCompound(solids)

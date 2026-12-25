@@ -186,6 +186,21 @@ is refused, `paired_ring_refusals` records the reason, and the first shell
 stands with its own verdict. An edge that one face uses twice, or that has more
 than four coedges, is left as it is.
 
+## Shells that the kernel turns inside out (unreleased)
+
+The kernel decides with one line through the first face of a shell on which side
+its material is, and turns the shell when it finds the inside to be outside. The
+line can miss that face when the kernel computes its parameter box too small, as
+for a plane face whose edge uses a periodic spline over the start of its knots.
+A right shell is then turned inside out and the solid has a negative volume. The
+source stores the material side of every face. The shell is therefore used as it
+was sewn when the kernel turned it, every face still has the orientation it was
+built with, and it encloses a positive volume. A shell that the source stores
+inside out encloses a negative volume and is turned as before. When sewing turned
+a face, or a face cannot be traced to its source, the kernel decides as before,
+and so it does for a lump with cavities. `shells_as_sewn` records the source
+shell and its number of faces.
+
 ## Oblique cylinder sections and paired generator loops (unreleased)
 
 Two disjoint, complete elliptic plane sections of a circular cylinder can bound
