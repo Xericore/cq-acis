@@ -402,6 +402,9 @@ class CadQueryConverter:
         self.nonmanifold_split_refusals: list[dict] = []
         # Faces of an invalid shell whose self-touching wire was separated (_touching_wires).
         self.touching_wire_faces: list[dict] = []
+        # Shells sewn again in source pairs at their four-coedge edges (_paired_rings), and refusals.
+        self.paired_ring_shells: list[dict] = []
+        self.paired_ring_refusals: list[dict] = []
         self._extension_native = None
         self._geometry_cache = {}
         self._topology_views = {}
@@ -3999,7 +4002,7 @@ class CadQueryConverter:
             # Only a shell with a source edge of more than 2 coedges is split, before
             # sewing; a refusal (None) continues on the sewing path unchanged (_nonmanifold_split).
             from ._nonmanifold_split import nonmanifold_rings, split_nonmanifold_shell
-            splits = len(self.nonmanifold_split_refusals)
+            splits, unpaired = len(self.nonmanifold_split_refusals), len(self.paired_ring_refusals)
             rings = nonmanifold_rings(self, faces)
             if rings:
                 components = split_nonmanifold_shell(self, shell, faces, [face for _, face in built], rings)
@@ -4014,13 +4017,13 @@ class CadQueryConverter:
             ) from error
         checks = len(self.shell_closure_checks)
         try:
-            return self._closed_components(shell, faces, result)
+            return self._checked_components(shell, faces, built, rings, result, (sewn_before, checks))
         except CadQueryConversionError as open_shell:
             if open_shell.code != "geometry.shell_open":
                 if result.isValid():
                     raise
                 return self._shell_without_touching_wires(
-                    shell, faces, built, rings, open_shell, (sewn_before, checks, splits))
+                    shell, faces, built, rings, open_shell, (sewn_before, checks, splits, unpaired))
             components = self._resew(shell, faces, built, result, sewn_before)
             if components is None:
                 # Fallback only, after sewing at every admitted tolerance left
@@ -4035,6 +4038,15 @@ class CadQueryConverter:
                 raise open_shell from None
             return components
 
+    def _checked_components(self, shell, faces, built, rings, result, before):
+        """``_closed_components`` of ``result``, sewn again if it joins the wrong faces at a four-coedge edge."""
+        if rings:
+            from ._paired_rings import components_in_source_pairs
+            components = components_in_source_pairs(self, shell, faces, built, rings, result, before)
+            if components is not None:
+                return components
+        return self._closed_components(shell, faces, result)
+
     def _shell_without_touching_wires(self, shell, faces, built, rings, refused, before):
         """The components of an invalid shell, built once more with its self-touching wires separated.
 
@@ -4047,7 +4059,8 @@ class CadQueryConverter:
         rebuilt, records = separate_touching_wires(self, built)
         if not records:
             raise refused
-        lists = (self._sewn_faces, self.shell_closure_checks, self.nonmanifold_split_refusals)
+        lists = (self._sewn_faces, self.shell_closure_checks, self.nonmanifold_split_refusals,
+                 self.paired_ring_refusals)
         first = [entries[start:] for entries, start in zip(lists, before)]
         for entries, start in zip(lists, before):
             del entries[start:]
@@ -4055,7 +4068,7 @@ class CadQueryConverter:
             components = split_nonmanifold_shell(
                 self, shell, faces, [face for _, face in rebuilt], rings) if rings else None
             if components is None:
-                components = self._closed_components(shell, faces, self._sew(rebuilt))
+                components = self._checked_components(shell, faces, rebuilt, rings, self._sew(rebuilt), before[:2])
         except Exception as error:  # OCP raises unrelated Standard_* classes.
             for entries, start, kept in zip(lists, before, first):
                 entries[start:] = kept

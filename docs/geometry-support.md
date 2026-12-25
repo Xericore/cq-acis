@@ -170,6 +170,22 @@ shell and face, the number of wires and the contact points. If the second
 attempt is refused too, the first refusal is reported, with the second one as
 its cause.
 
+## Edges on which four faces meet (unreleased)
+
+Two bodies that touch along an edge, or one body that touches itself there, can
+be stored as one shell whose edge has four coedges. Sewing joins the four
+coincident edges two by two by distance alone. It can join two coedges of the
+same sense: the shell is then refused for its orientation, or one of the bodies
+is turned inside out and the volume is wrong. Only when a sewn shell has such a
+pair, the faces are sewn once more with the pairs that the source ring gives.
+The two faces around the same material are joined if that leaves one shell;
+otherwise the bodies only touch, and the two faces around the same void are
+joined. The checks of the shell are the same as before. `paired_ring_shells`
+records the source shell, its edges and the joined faces. If the second shell
+is refused, `paired_ring_refusals` records the reason, and the first shell
+stands with its own verdict. An edge that one face uses twice, or that has more
+than four coedges, is left as it is.
+
 ## Oblique cylinder sections and paired generator loops (unreleased)
 
 Two disjoint, complete elliptic plane sections of a circular cylinder can bound
