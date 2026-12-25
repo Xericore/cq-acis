@@ -308,9 +308,15 @@ class CadQueryConverter:
 
     ``stored_fit_margin`` scales only the allowance for trims on or of a stored fit.
     Larger values opt into approximate geometry; exact trims keep their usual checks.
+
+    ``avoid_pinched_seams`` is for a caller that could not tessellate the result. The repair of a face bounded by
+    stored fits can leave the chart seam in a vertex of a hole; the source indices of such faces are always in
+    ``pinched_seam_faces``. They are valid and most of them tessellate well, so they are kept by default. With this
+    option each of them gets a seam clear of its holes, if that seam qualifies.
     """
 
-    def __init__(self, model: AcisModelView, *, backend: str = "auto", stored_fit_margin: float = _STORED_FIT_MARGIN):
+    def __init__(self, model: AcisModelView, *, backend: str = "auto", stored_fit_margin: float = _STORED_FIT_MARGIN,
+                 avoid_pinched_seams: bool = False):
         if type(stored_fit_margin) not in (int, float) or not 0.0 < stored_fit_margin <= 64.0:
             raise ValueError("stored_fit_margin must be a finite number in (0, 64]")
         self._stored_fit_margin = stored_fit_margin
@@ -337,6 +343,8 @@ class CadQueryConverter:
         self.sphere_chart_faces: list[dict] = []
         self.sphere_chart_refusals: list[dict] = []
         self._deferred_periodic_seams: dict[int, dict] = {}
+        self._avoid_pinched_seams = avoid_pinched_seams
+        self.pinched_seam_faces: list[int] = []
         # The last edge built for each coedge (in the coedge sense), for the boundary sense check of its face.
         self._coedge_edges: dict[int, object] = {}
         self._loop_senses_kept = False
@@ -3625,6 +3633,14 @@ class CadQueryConverter:
             # leaves invalid gets the qualified periodic chart seam.
             from ._analytic_seams import periodic_seam_after_heal
             result = periodic_seam_after_heal(self, face, deferred, result)
+        elif deferred is not None and healed:
+            from ._analytic_seams import periodic_seam_after_heal, seam_pinches_a_hole
+            if seam_pinches_a_hole(result):
+                self.pinched_seam_faces.append(face.index)
+                if self._avoid_pinched_seams:
+                    repaired, result = result, periodic_seam_after_heal(self, face, deferred, result)
+                    if result is not repaired:
+                        self.approximated_face_repairs.pop()  # The repair of this face is not in the result.
         if (not result.isValid() and isinstance(surface, ConeSurfaceEntity)
                 and len(self.periodic_seam_refusals) == prior_seam_refusals):
             # Only for a face nothing above could build: two rims with holes.

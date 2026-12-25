@@ -256,6 +256,36 @@ def _seam_on_a_vertex(converter, result, wires) -> bool:
     return False
 
 
+def seam_pinches_a_hole(result) -> bool:
+    """Whether a hole of the seamed face ``result`` hangs on the chart seam by a single vertex.
+
+    Two boundary edges, or both ends of a closed one, then meet in that vertex on the same side of the seam. At the
+    end of the seam a rim has one edge end on each side, a full turn apart, and so has a hole that the seam crosses.
+    The edges are not walked in order: a wire explorer can take the wrong branch at such a vertex. A face that cannot
+    be examined counts as sound.
+    """
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+    from OCP.TopExp import TopExp
+    try:
+        on_seam, ends = [], []
+        for edge in result.Edges():
+            vertices = TopExp.FirstVertex_s(edge.wrapped), TopExp.LastVertex_s(edge.wrapped)
+            if BRep_Tool.IsClosed_s(edge.wrapped, result.wrapped):
+                on_seam.extend(vertices)
+            else:
+                curve = BRepAdaptor_Curve2d(edge.wrapped, result.wrapped)
+                ends.extend(zip(vertices, (curve.Value(curve.FirstParameter()).X(),
+                                           curve.Value(curve.LastParameter()).X())))
+        for vertex in on_seam:
+            sides = [u for other, u in ends if other.IsSame(vertex)]
+            if any(abs(u - v) < math.pi for i, u in enumerate(sides) for v in sides[:i]):
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _straight_in_chart(pcurve, first, last, angle_slack, length_slack) -> bool:
     """Whether a fitted UV curve is the straight segment between its ends.
 
@@ -516,7 +546,10 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
 
 
 def periodic_seam_after_heal(converter, face, deferred, healed):
-    """The deferred seam of a stored-fit face that ``_heal_approximated_face`` left invalid, in the face sense."""
+    """The deferred seam of a stored-fit face, in the face sense; ``healed`` when it refuses.
+
+    For a face ``_heal_approximated_face`` left invalid, and on request for one whose seam it put in a hole's vertex.
+    """
     result = periodic_seam_face(converter, face, deferred['loops'], deferred['wires'], deferred['geometry'],
                                 deferred['placement'], after_heal=True,
                                 default_cut_refused=deferred['default_cut_refused'])

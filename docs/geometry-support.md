@@ -299,7 +299,14 @@ model `resabs` is held to `resabs`.
   one of them fitted, has no seam edge in the source. `ShapeFix_Face` adds the
   chart seam and splits the fitted boundary there; the result is accepted only
   as one valid face whose boundary pieces lie on the unchanged source curves,
-  and is recorded in `approximated_face_repairs`.
+  and is recorded in `approximated_face_repairs`. The seam lies at the origin of
+  the chart. When a hole has a vertex there, it hangs on the seam by that one
+  vertex: the face is valid, but a tessellation can join the two sides of the
+  seam at it. The source indices of such faces are in `pinched_seam_faces`. A
+  caller that cannot tessellate the result can convert again with
+  `avoid_pinched_seams=True`: these faces then get the seam clear of every hole
+  described above, recorded in `periodic_seam_faces`, or keep the repair when
+  that seam does not qualify.
 - A record without a stored fit (`nullbs`, as helical thread curves and surfaces
   are saved) stays unsupported. A fit whose layout is not understood is recorded
   in `approximation_failures` and the record stays unsupported.
