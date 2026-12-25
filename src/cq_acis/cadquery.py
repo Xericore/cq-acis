@@ -400,6 +400,8 @@ class CadQueryConverter:
         # (_nonmanifold_split), and refusals.
         self.nonmanifold_splits: list[dict] = []
         self.nonmanifold_split_refusals: list[dict] = []
+        # Faces of an invalid shell whose self-touching wire was separated (_touching_wires).
+        self.touching_wire_faces: list[dict] = []
         self._extension_native = None
         self._geometry_cache = {}
         self._topology_views = {}
@@ -3997,6 +3999,7 @@ class CadQueryConverter:
             # Only a shell with a source edge of more than 2 coedges is split, before
             # sewing; a refusal (None) continues on the sewing path unchanged (_nonmanifold_split).
             from ._nonmanifold_split import nonmanifold_rings, split_nonmanifold_shell
+            splits = len(self.nonmanifold_split_refusals)
             rings = nonmanifold_rings(self, faces)
             if rings:
                 components = split_nonmanifold_shell(self, shell, faces, [face for _, face in built], rings)
@@ -4014,7 +4017,10 @@ class CadQueryConverter:
             return self._closed_components(shell, faces, result)
         except CadQueryConversionError as open_shell:
             if open_shell.code != "geometry.shell_open":
-                raise
+                if result.isValid():
+                    raise
+                return self._shell_without_touching_wires(
+                    shell, faces, built, rings, open_shell, (sewn_before, checks, splits))
             components = self._resew(shell, faces, built, result, sewn_before)
             if components is None:
                 # Fallback only, after sewing at every admitted tolerance left
@@ -4028,6 +4034,34 @@ class CadQueryConverter:
             if components is None:
                 raise open_shell from None
             return components
+
+    def _shell_without_touching_wires(self, shell, faces, built, rings, refused, before):
+        """The components of an invalid shell, built once more with its self-touching wires separated.
+
+        Raises ``refused``, the first refusal, when no wire touches itself or the second attempt is refused as well;
+        the second refusal is then its cause. ``before`` are the lengths of ``lists`` before the shell was built: only
+        the entries of the attempt that decides are kept.
+        """
+        from ._nonmanifold_split import split_nonmanifold_shell
+        from ._touching_wires import separate_touching_wires
+        rebuilt, records = separate_touching_wires(self, built)
+        if not records:
+            raise refused
+        lists = (self._sewn_faces, self.shell_closure_checks, self.nonmanifold_split_refusals)
+        first = [entries[start:] for entries, start in zip(lists, before)]
+        for entries, start in zip(lists, before):
+            del entries[start:]
+        try:
+            components = split_nonmanifold_shell(
+                self, shell, faces, [face for _, face in rebuilt], rings) if rings else None
+            if components is None:
+                components = self._closed_components(shell, faces, self._sew(rebuilt))
+        except Exception as error:  # OCP raises unrelated Standard_* classes.
+            for entries, start, kept in zip(lists, before, first):
+                entries[start:] = kept
+            raise refused from error
+        self.touching_wire_faces.extend({"shell": shell.index, **record} for record in records)
+        return components
 
     def _resew(self, shell, faces, built, result, sewn_before):
         """The components of an open shell sewn once more at a wider admitted tolerance; ``None`` if none closes."""

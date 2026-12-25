@@ -155,6 +155,21 @@ checks. `resewn_shells` then records `basis: "tolerant_edges"` with the
 tolerance. A source shell with a free edge is never sewn wider, and a larger
 saved tolerance is not used.
 
+## Holes that touch the boundary of their face (unreleased)
+
+A hole can touch the outer boundary of its face, or another hole, in one point,
+and the source can store both as one loop that passes the shared vertex twice.
+Where the curves are tangent there, the kernel's wire check depends on rounding
+and on the edge listed first, and it can call a closed and oriented shell
+invalid. Only after such a refusal, each closed part of the loop gets a wire of
+its own with the same edges, curves, vertices and tolerances, and the faces are
+sewn once more. The rebuilt face has to be valid with the same area, and the
+shell passes the same checks as before. A slit, or a loop that falls apart in
+more than one way, is left as it is. `touching_wire_faces` records the source
+shell and face, the number of wires and the contact points. If the second
+attempt is refused too, the first refusal is reported, with the second one as
+its cause.
+
 ## Oblique cylinder sections and paired generator loops (unreleased)
 
 Two disjoint, complete elliptic plane sections of a circular cylinder can bound
