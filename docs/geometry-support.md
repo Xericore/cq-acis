@@ -238,6 +238,24 @@ refused too, the first refusal is reported. `retraced_edge_faces` records the
 source face, loops, edges and coedges that were left out, `retraced_edge_refusals`
 the reasons against it. The coedge rings of the source still count the line.
 
+A mesh of such a face has no nodes on the line. Where another body of the shell
+touches the face there, its own mesh has them, and a consumer that joins the
+meshes of both bodies finds no common edge. `contact_edges` in the record names
+these lines: edges whose other two coedges belong to one other body of the shell.
+With `CadQueryConverter(keep_contact_lines=True)` the face keeps them as internal
+edges, and `internal_edges` names them. Each lies in a wire of its own with its
+exact source curve. A line that hangs on the boundary ends in the vertex there.
+The face has to be valid with its lines and keep its area; the boundary wires and
+the side stay as they are. The chart seam of a cylinder or cone is placed clear of
+every line. When one line of a face cannot be kept, for example because no place
+is left for the seam, the face is built without all of them and
+`retraced_edge_refusals` says why. `faces_with_contact_lines` names the faces of
+the converted shape that hold such a line.
+
+The option is off by default, because it has a drawback: an exchange format can
+drop internal edges, STEP among them. A mesher can also report the wire of an
+internal edge as open, which it is.
+
 ## Shells that the kernel turns inside out (unreleased)
 
 The kernel decides with one line through the first face of a shell on which side

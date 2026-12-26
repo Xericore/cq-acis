@@ -12,11 +12,12 @@ import unittest
 from unittest import mock
 
 import cq_acis as a
-from cq_acis._retraced_edges import _check_same_region, cut_loop
+from cq_acis._analytic_seams import _crossing_parameter
+from cq_acis._retraced_edges import _check_same_region, _with_internal_edges, cut_loop, kept_lines, seam_meets_a_line
 from cq_acis.cadquery import _Placement
 from test_m4_geometry import raw
 from test_paired_rings import box, polyhedron
-from test_periodic_chart_seams import FaceModel, cylinder_surface, reversed_loops
+from test_periodic_chart_seams import FaceModel, cone_surface, cylinder_surface, reversed_loops
 from test_sphere_charts import normal_at
 
 N, R = a.NULL_REF, a.EntityRef
@@ -545,18 +546,25 @@ def rod_and_ridge(angle=0., low=0., high=2., *, slit=False, base=0., m=None):
     the height ``base``. With ``m`` the faces are added to that body.
     """
     m, low, high, top = m or Body(), base + low, base + high, base + HEIGHT
-    at = [on_cylinder(angle, z) for z in (low, high)]
-    out, along = (math.cos(angle), math.sin(angle)), (-math.sin(angle), math.cos(angle))
-    far = [[(RADIUS * out[0] + 2 * out[0] + s * along[0], RADIUS * out[1] + 2 * out[1] + s * along[1], z) for z in (low, high)]
-           for s in (-1., 1.)]
-    line, left, right = m.straight(*at), m.straight(*far[0]), m.straight(*far[1])
-    ends = [[m.straight(at[k], far[0][k]), m.straight(far[0][k], far[1][k]), m.straight(far[1][k], at[k])] for k in (0, 1)]
+    line = m.straight(*(on_cylinder(angle, z) for z in (low, high)))
     rims = [m.arc(z, start, start + 2 * math.pi) for z, start in ((base, angle), (top, angle + 2 if slit else angle))]
     other = m.straight(on_cylinder(angle + 2, top), on_cylinder(angle + 2, top - 1.))
     m.face(cylinder_surface(RADIUS), [(rims[0], False), (line, False), (line, True)],
            [(rims[1], True), *([(other, False), (other, True)] if slit else [])])
     m.face(flat((0, 0, base), (0, 0, -1)), [(rims[0], True)])
     m.face(flat((0, 0, top), (0, 0, 1)), [(rims[1], False)])
+    ridge(m, line, angle, low, high)
+    return m
+
+
+def ridge(m, line, angle, low, high):
+    """A prism over a triangle, whose edge ``line`` lies on the cylinder at ``angle``."""
+    at = [on_cylinder(angle, z) for z in (low, high)]
+    out, along = (math.cos(angle), math.sin(angle)), (-math.sin(angle), math.cos(angle))
+    far = [[(RADIUS * out[0] + 2 * out[0] + s * along[0], RADIUS * out[1] + 2 * out[1] + s * along[1], z) for z in (low, high)]
+           for s in (-1., 1.)]
+    left, right = m.straight(*far[0]), m.straight(*far[1])
+    ends = [[m.straight(at[k], far[0][k]), m.straight(far[0][k], far[1][k]), m.straight(far[1][k], at[k])] for k in (0, 1)]
     m.face(flat(at[0], (0, 0, -1)), [(edge, True) for edge in reversed(ends[0])])
     m.face(flat(at[1], (0, 0, 1)), [(edge, False) for edge in ends[1]])
     m.face(flat(at[0], (2 * along[0] * -1 - out[0], 2 * along[1] * -1 - out[1], 0)),
@@ -564,11 +572,63 @@ def rod_and_ridge(angle=0., low=0., high=2., *, slit=False, base=0., m=None):
     m.face(flat(far[0][0], (*out, 0)), [(ends[0][1], False), (right, False), (ends[1][1], True), (left, True)])
     m.face(flat(at[0], (2 * along[0] - out[0], 2 * along[1] - out[1], 0)),
            [(ends[0][2], False), (line, False), (ends[1][2], True), (right, True)])
-    return m
 
 
-def convert_shell(model):
-    c = a.CadQueryConverter(model, backend='occt')
+def collar(m, line, z, t0, t1):
+    """A ring sector over a triangle, whose inner edge ``line`` is the arc of the cylinder at ``z`` between two angles."""
+    p, q, s = ([(r * math.cos(t), r * math.sin(t), h) for t in (t0, t1 % (2 * math.pi))]
+               for r, h in ((RADIUS, z), (5.5, z), (5.5, z + 2.)))
+    outer, upper = m.arc(z, t0, t1, 5.5), m.arc(z + 2., t0, t1, 5.5)
+    pq, qs, ps = ([m.straight(one[k], two[k]) for k in (0, 1)] for one, two in ((p, q), (q, s), (p, s)))
+    m.face(flat((0, 0, z), (0, 0, -1)), [(line, False), (pq[1], False), (outer, True), (pq[0], True)])
+    m.face(cylinder_surface(5.5), [(outer, False), (qs[1], False), (upper, True), (qs[0], True)])
+    m.face(replace(cone_surface(), center=a.Vec3(0, 0, z)), [(ps[0], False), (upper, False), (ps[1], True), (line, True)],
+           reversed_face=True)
+    m.face(flat(p[0], (math.sin(t0), -math.cos(t0), 0)), [(pq[0], False), (qs[0], False), (ps[0], True)])
+    m.face(flat(p[1], (-math.sin(t1), math.cos(t1), 0)), [(ps[1], False), (qs[1], True), (pq[1], True)])
+
+
+def rod_with_lines(ridges=(), collars=(), *, spur=False, fit=False, halves=True):
+    """A rod whose side holds the line of every ridge ``(angle, low, high)`` and collar ``(z, angle, angle)``.
+
+    Each line is a loop of its own; with ``spur`` there is one more ridge up from the lower rim, whose line is a spur in the
+    loop of that rim. With ``fit`` the upper rim is a stored fit. The rims start at the angle 0. The lower one is made of two
+    arcs, unless ``halves`` is off: a band between two full circles with one line in it is built with its seam on the line.
+    """
+    m = Body()
+    lower = [m.arc(0., 0., math.pi), m.arc(0., math.pi, 2 * math.pi)] if halves else [m.arc(0., 0., 2 * math.pi)]
+    upper = m.arc(HEIGHT, 0., 2 * math.pi)
+    if fit:
+        end = m.at(RADIUS, 0., HEIGHT)
+        upper = m.edge(m.stored_fit_circle(HEIGHT, RADIUS), end, 0., end, 2 * math.pi)
+    lines = ([m.straight(on_cylinder(t, low), on_cylinder(t, high)) for t, low, high in ridges]
+             + [m.arc(z, t0, t1) for z, t0, t1 in collars])
+    up = [m.straight(on_cylinder(0., 0.), on_cylinder(0., 2.))] if spur else []
+    m.face(cylinder_surface(RADIUS), [*((edge, False) for edge in lower), *((edge, back) for edge in up for back in (False, True))],
+           [(upper, True)], *([(line, False), (line, True)] for line in lines))
+    m.face(flat((0, 0, 0), (0, 0, -1)), [(edge, True) for edge in reversed(lower)])
+    m.face(flat((0, 0, HEIGHT), (0, 0, 1)), [(upper, False)])
+    for line, row in zip(lines, ridges):
+        ridge(m, line, *row)
+    for line, row in zip(lines[len(ridges):], collars):
+        collar(m, line, *row)
+    for line in up:
+        ridge(m, line, 0., 0., 2.)
+    return m.model(), lines + up
+
+
+def slab_and_arch():
+    """One body: an arch that stands on the slab with one leg and touches it along a line beside that."""
+    slab = box((-3., -3., -1.), (3., 3., 0.))
+    slab[1] += [[(-1., 0., 0.), (1., 0., 0.)], [(-1., 1.5, 0.), (-1., 2., 0.), (1., 2., 0.), (1., 1.5, 0.)]]
+    section = [(2., 0.), (2., 2.), (-1., 2.), (-1., 1.), (0., 0.), (1., 1.), (1.5, 1.), (1.5, 0.)]
+    low, high = ([(x, y, z) for y, z in section] for x in (-1., 1.))
+    sides = [[[low[k], high[k], high[(k + 1) % 8], low[(k + 1) % 8]][::-1]] for k in range(7)]
+    return slab + [[low[::-1]], [high]] + sides
+
+
+def convert_shell(model, **options):
+    c = a.CadQueryConverter(model, backend='occt', **options)
     try:
         return c, c.convert()[0]
     except a.CadQueryConversionError as error:
@@ -737,6 +797,284 @@ class ShellTests(unittest.TestCase):
         edge, = c.retraced_edge_faces[0]['edges']
         faces = [entity for entity in c.model.entities if isinstance(entity, a.FaceEntity)]
         self.assertEqual(len(coedge_rings(c, faces)[edge]), 4)
+
+
+def on_line(row, point):
+    """Whether a point lies on the line of a ridge or a collar of ``rod_with_lines``, by its numbers."""
+    x, y, z = point
+    if len(row) == 4:  # a collar, marked by a fourth entry
+        height, t0, t1, _ = row
+        turn = (math.atan2(y, x) - t0) % (2 * math.pi)
+        return (abs(math.hypot(x, y) - RADIUS) < 1e-6 and abs(z - height) < 1e-6
+                and min(turn, 2 * math.pi - turn, max(0., turn - (t1 - t0))) < 1e-6)
+    angle, low, high = row
+    return math.dist((x, y), on_cylinder(angle, 0.)[:2]) < 1e-6 and low - 1e-6 < z < high + 1e-6
+
+
+def mesh_nodes(shape, deflection=.1):
+    """The mesh nodes of every face of ``shape``."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+    BRepMesh_IncrementalMesh(shape.wrapped, deflection, False, .3, False)
+    rows = []
+    for face in shape.Faces():
+        mesh = BRep_Tool.Triangulation_s(face.wrapped, TopLoc_Location())
+        rows.append([mesh.Node(k).Coord() for k in range(1, mesh.NbNodes() + 1)])
+    return rows
+
+
+def internal_edges(shape):
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_INTERNAL
+    from OCP.TopExp import TopExp_Explorer
+    found, explorer = 0, TopExp_Explorer(shape.wrapped, TopAbs_EDGE)
+    while explorer.More():
+        found += explorer.Current().Orientation() == TopAbs_INTERNAL
+        explorer.Next()
+    return found
+
+
+class KeptLineTests(unittest.TestCase):
+    def test_only_a_reduced_loop_names_lines(self):
+        self.assertEqual(kept_lines((SimpleNamespace(kept=(1,)),)), ())
+
+    def test_a_seam_meets_a_line_that_ends_on_it(self):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.gp import gp_Pnt
+        m = Face(cylinder_surface(RADIUS))
+        full_rims(m)
+        _, face = convert(m.model())  # Its seam is at the angle 0.
+        for angle, meets in ((0., True), (1e-3, False), (3., False)):
+            line = BRepBuilderAPI_MakeEdge(gp_Pnt(*on_cylinder(angle, 1.)), gp_Pnt(*on_cylinder(angle, 2.))).Edge()
+            self.assertEqual(seam_meets_a_line(face, (line,)), meets)
+        self.assertFalse(seam_meets_a_line(face, ()))
+
+    def test_a_seam_that_crosses_holes_keeps_clear_of_a_line(self):
+        chart, third = SimpleNamespace(radius=lambda v: 4.), 2 * math.pi / 3
+        loops = [dict(vertices=[(0., 0.)])]
+        holes = [dict(span=(k * third, k * third + 3.), samples=[(0., 0.)]) for k in range(3)]
+        free = _crossing_parameter(loops, holes, chart, 1e-4)
+        self.assertIsNotNone(free)
+        inside = [(free - .1, free + .1)]
+        self.assertGreater(abs(_crossing_parameter(loops, holes, chart, 1e-4, inside) - free), .1)
+        self.assertIsNone(_crossing_parameter(loops, holes, chart, 1e-4, [(0., 7.)]))
+
+    def test_a_reversed_face_over_the_start_of_the_chart_keeps_its_side_and_its_line(self):
+        """The UV curve of the line has to be in the period of the face."""
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Curve2d
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.BRepTools import BRepTools
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_INTERNAL, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        from OCP.gp import gp_Pnt
+        for turned in (False, True):
+            m = Face(cylinder_surface(RADIUS))
+            m.boundary((m.arc(0., 5.5, 7.), False), (m.straight(on_cylinder(7., 0.), on_cylinder(7., HEIGHT)), False),
+                       (m.arc(HEIGHT, 5.5, 7.), True), (m.straight(on_cylinder(5.5, HEIGHT), on_cylinder(5.5, 0.)), False))
+            if turned:
+                reversed_loops(m)
+            c, face = convert(m.model(reversed_face=turned))
+            for angle in (5.8, 6.7):
+                line = BRepBuilderAPI_MakeEdge(gp_Pnt(*on_cylinder(angle, 1.)), gp_Pnt(*on_cylinder(angle, 2.))).Edge()
+                kept = _with_internal_edges(c, face, (line,))
+                self.assertEqual(kept.wrapped.Orientation() == TopAbs_REVERSED, turned)
+                self.assertAlmostEqual(kept.Area(), 1.5 * RADIUS * HEIGHT, places=6)
+                low, high, *_ = BRepTools.UVBounds_s(face.wrapped)
+                explorer = TopExp_Explorer(kept.wrapped, TopAbs_EDGE)
+                while explorer.Current().Orientation() != TopAbs_INTERNAL:
+                    explorer.Next()
+                edge = TopoDS.Edge_s(explorer.Current())
+                u = BRepAdaptor_Curve2d(edge, kept.wrapped).Value(BRep_Tool.Range_s(edge)[0]).X()
+                self.assertTrue(low < u < high, (low, u, high))
+
+
+class ContactLineTests(unittest.TestCase):
+    """``keep_contact_lines``: the line where another body touches the face stays in it as an internal edge."""
+
+    def converted(self, model, **options):
+        c, shape = convert_shell(model, **options)
+        self.assertNotIsInstance(shape, Exception, shape)
+        self.assertTrue(shape.isValid())
+        return c, shape
+
+    def assert_kept(self, model, lines, volumes, rows=(), same_rows=True):
+        """One face keeps the edges ``lines``; nothing else differs from the conversion without the option."""
+        plain, first = self.converted(model)
+        c, shape = self.converted(model, keep_contact_lines=True)
+        (row,), (old,) = c.retraced_edge_faces, plain.retraced_edge_faces
+        self.assertEqual((row['contact_edges'], row['internal_edges'], c.retraced_edge_refusals), (lines, lines, []))
+        self.assertEqual((old['contact_edges'], old['internal_edges'], plain.retraced_edge_refusals), (lines, [], []))
+        self.assertEqual((internal_edges(first), internal_edges(shape)), (0, len(lines)))
+        for one, two, expected in zip(sorted(s.Volume() for s in first.Solids()), sorted(s.Volume() for s in shape.Solids()),
+                                      volumes, strict=True):
+            self.assertAlmostEqual(one, expected, places=6)
+            self.assertAlmostEqual(two, expected, places=6)
+        if same_rows:
+            self.assertEqual({name: len(entries) for name, entries in records(c).items()},
+                             {name: len(entries) for name, entries in records(plain).items()})
+        built, before = (dict(k._built_faces[2])[row['face']] for k in (c, plain))
+        self.assertAlmostEqual(built.Area(), before.Area(), delta=1e-9 * before.Area())
+        self.assertEqual(built.wrapped.Orientation(), before.wrapped.Orientation())
+        # The touched face is the only one the converter names, and the mesh has the same nodes on both sides of a line.
+        (number, source), = c.faces_with_contact_lines(shape).items()
+        self.assertEqual((source, plain.faces_with_contact_lines(first)), (row['face'], {}))
+        self.assertEqual(c.source_faces(shape)[number], source)
+        faces = mesh_nodes(shape)
+        for line in rows:
+            nodes = [{tuple(round(x, 6) + 0. for x in p) for p in face if on_line(line, p)} for face in faces]
+            touching = [on for k, on in enumerate(nodes, 1) if len(on) > 1 and k != number]
+            self.assertGreater(len(nodes[number - 1]), 1)
+            self.assertEqual(len(touching), 2)
+            self.assertTrue(all(on == nodes[number - 1] for on in touching), (line, nodes[number - 1], touching))
+        return c, shape
+
+    def test_a_line_on_a_plane_is_kept(self):
+        model, rings = polyhedron(slab_and_ridge())
+        self.assert_kept(model, list(rings), (2., 36.))
+
+    def test_lines_on_two_generators_are_kept(self):
+        rows = [(2., 1., 3.), (4., 2., 5.)]
+        model, lines = rod_with_lines(rows)
+        c, _ = self.assert_kept(model, lines, (RIDGE, 1.5 * RIDGE, ROD), rows)
+        # The default seam is at the angle 0, clear of the lines, and stays.
+        self.assertTrue(c.periodic_seam_faces[0]['method'].startswith('cylinder chart seam'))
+
+    def test_many_lines_are_kept(self):
+        rows = [(.5 + .8 * k, 1., 3.) for k in range(7)]
+        model, lines = rod_with_lines(rows)
+        self.assert_kept(model, lines, (*[RIDGE] * 7, ROD), rows)
+
+    def test_the_chart_seam_is_moved_off_a_line(self):
+        """The angle 0 is where the kernel puts the seam of a cylinder by default."""
+        rows = [(0., 1., 3.), (4., 2., 5.)]
+        model, lines = rod_with_lines(rows)
+        real = a.CadQueryConverter._wire
+
+        def wire(c, loop, *args):  # A row for every wire: the seam starts from new ones, which leave none.
+            c.degenerate_edges.append(loop.index)
+            return real(c, loop, *args)
+        with mock.patch.object(a.CadQueryConverter, '_wire', wire):
+            c, shape = self.assert_kept(model, lines, (RIDGE, 1.5 * RIDGE, ROD), rows)
+        self.assertEqual(len(c.periodic_seam_faces), 1)
+
+    def test_the_seam_of_a_repaired_face_is_moved_off_a_line(self):
+        for angle in (0., 1.):
+            with self.subTest(angle=angle):
+                rows = [(angle, 1., 3.), (4., 2., 5.)]
+                model, lines = rod_with_lines(rows, fit=True)
+                c, shape = self.converted(model, keep_contact_lines=True)
+                self.assertEqual(c.retraced_edge_faces[0]['internal_edges'], lines, c.retraced_edge_refusals)
+
+    def test_a_line_along_an_arc_is_kept(self):
+        rows = [(2., 1., 2.5)]
+        model, lines = rod_with_lines(collars=rows)
+        self.assert_kept(model, lines, (7.5 * 1.5, ROD), [(*rows[0], 'arc')])
+
+    def test_the_seam_of_a_band_between_two_circles_is_moved_off_an_arc(self):
+        rows = [(2., 6., 7.)]
+        model, lines = rod_with_lines(collars=rows, halves=False)
+        c, shape = self.assert_kept(model, lines, (7.5, ROD), [(*rows[0], 'arc')], same_rows=False)
+        self.assertEqual(len(c.periodic_seam_faces), 1)
+
+    def test_the_seam_keeps_clear_of_the_whole_arc(self):
+        rows = [(2., 6., 11.)]  # Over the angle 0 and past the middles between the vertices of the rims.
+        model, lines = rod_with_lines(collars=rows)
+        self.assert_kept(model, lines, (7.5 * 5., ROD), [(*rows[0], 'arc')])
+
+    def assert_built_without(self, model, reason, volumes, contact, **options):
+        c, shape = self.converted(model, keep_contact_lines=True, **options)
+        self.assertEqual(internal_edges(shape), 0)
+        for row in c.retraced_edge_faces:
+            self.assertEqual((row['internal_edges'], row['contact_edges']), ([], contact))
+        for volume, expected in zip(sorted(s.Volume() for s in shape.Solids()), volumes, strict=True):
+            self.assertAlmostEqual(volume, expected, places=6)
+        if reason is None:
+            self.assertEqual(c.retraced_edge_refusals, [])
+        else:
+            refusal, = c.retraced_edge_refusals
+            self.assertIn('contact line not kept: ', refusal['reason'])
+            self.assertIn(reason, refusal['reason'])
+        self.assertEqual(c.faces_with_contact_lines(shape), {})
+        return c
+
+    def test_lines_that_leave_the_seam_no_place_are_not_kept(self):
+        model, lines = rod_with_lines(collars=[(1., 0., 3.5), (3.5, 3., 6.5)])
+        self.assert_built_without(model, 'the chart seam meets the line', sorted((7.5 * 3.5, 7.5 * 3.5, ROD)), lines)
+
+    def test_a_spur_is_kept(self):
+        """It ends in the vertex of the rim it hangs on, which the seam avoids."""
+        rows = [(2., 1., 3.), (0., 0., 2.)]
+        model, lines = rod_with_lines(rows[:1], spur=True)
+        self.assert_kept(model, sorted(lines), (RIDGE, RIDGE, ROD), rows)
+
+    def test_a_spur_that_ends_beside_the_vertex_of_the_rim_is_not_kept(self):
+        """The kernel does not accept an internal edge that touches a boundary wire anywhere but in a common vertex."""
+        model, lines = rod_with_lines(spur=True, ridges=[(2., 1., 3.)])
+        with mock.patch('cq_acis._retraced_edges._on_boundary_vertices', lambda face, lines: lines):
+            self.assert_built_without(model, 'invalid with the line as an internal edge', (RIDGE, RIDGE, ROD), sorted(lines))
+
+    def test_one_line_that_cannot_be_kept_leaves_out_all(self):
+        from cq_acis import _retraced_edges
+        real, seen = _retraced_edges._attach_uv_curve, []
+
+        def second(c, face, line):
+            seen.append(line)
+            if len(seen) == 2:
+                raise RuntimeError('second line')
+            return real(c, face, line)
+        model, lines = rod_with_lines([(2., 1., 3.), (4., 1., 3.)])
+        with mock.patch('cq_acis._retraced_edges._attach_uv_curve', second):
+            self.assert_built_without(model, 'second line', (RIDGE, RIDGE, ROD), sorted(lines))
+
+    def test_a_face_that_does_not_qualify_with_its_line_is_built_without(self):
+        model, rings = polyhedron(slab_and_ridge())
+        real = 'cq_acis._retraced_edges.'
+        for name, patch, reason in (
+                ('kernel', mock.patch(real + '_attach_uv_curve', side_effect=RuntimeError('kernel')), 'RuntimeError: kernel'),
+                ('off the surface', mock.patch('cq_acis._supported_curves.deviation', return_value=1e-3), 'off the surface'),
+                ('no deviation', mock.patch('cq_acis._supported_curves.deviation', return_value=math.nan), 'off the surface'),
+                ('area', mock.patch('cq_acis._touching_wires._area', side_effect=[36., 36.1]), 'the area changes'),
+                ('seam', mock.patch(real + 'seam_meets_a_line', return_value=True), 'the chart seam meets the line')):
+            with self.subTest(name), patch:
+                self.assert_built_without(model, reason, (2., 36.), list(rings))
+
+    def test_an_attempt_that_failed_leaves_no_row_behind(self):
+        model, lines = rod_with_lines([(2., 1., 3.), (4., 1., 3.)])
+        plain, _ = self.converted(model)
+        with mock.patch('cq_acis._retraced_edges._with_internal_edges', side_effect=RuntimeError('kernel')):
+            c, _ = self.converted(model, keep_contact_lines=True)
+        self.assertEqual(len(c.retraced_edge_refusals), 1)
+        self.assertEqual({name: len(rows) for name, rows in records(c).items()},
+                         {name: len(rows) for name, rows in records(plain).items()})
+        self.assertEqual((c.pcurve_count, c.pcurve_max_deviation), (plain.pcurve_count, plain.pcurve_max_deviation))
+
+    def test_running_out_of_memory_is_no_refusal(self):
+        model, _ = polyhedron(slab_and_ridge())
+        with mock.patch('cq_acis._retraced_edges._with_internal_edges', side_effect=MemoryError()):
+            with self.assertRaises(MemoryError):
+                a.CadQueryConverter(model, backend='occt', keep_contact_lines=True)._face(model.entities[4], PLACEMENT)
+
+    def test_the_line_of_a_refused_shell_is_kept_too(self):
+        for angle in (0., .7):
+            with self.subTest(angle=angle):
+                model = rod_and_ridge(angle).model(OPEN)
+                self.assert_kept(model, convert_shell(model)[0].retraced_edge_faces[0]['edges'], (RIDGE, ROD),
+                                 [(angle, 0., 2.)], same_rows=False)
+
+    def test_the_new_face_of_a_refused_shell_is_compared_without_its_lines(self):
+        with second_build(lambda c, built: c._reverse_face(built)):
+            c, error = convert_shell(rod_and_ridge().model(OPEN), keep_contact_lines=True)
+        self.assertEqual(error.code, 'geometry.shell_open')
+        self.assertIn('the face looks to the other side', c.retraced_edge_refusals[0]['reason'])
+
+    def test_a_line_of_the_same_body_is_not_kept(self):
+        model, rings = polyhedron(slab_and_arch())
+        self.assertEqual(len(rings), 1)
+        with mock.patch('cq_acis._retraced_edges._with_internal_edges', side_effect=RuntimeError('tried')):
+            c = self.assert_built_without(model, None, (36. + 2. * 4.5,), [])
+        self.assertEqual(c.retraced_edge_faces[0]['edges'], list(rings))
 
 
 if __name__ == '__main__':

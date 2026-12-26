@@ -34,7 +34,7 @@ from .model import (
     Vec3,
     VertexEntity,
 )
-from ._retraced_edges import ReducedLoop
+from ._retraced_edges import ReducedLoop, kept_lines, seam_meets_a_line
 
 if TYPE_CHECKING:
     import cadquery as cq
@@ -314,10 +314,15 @@ class CadQueryConverter:
     stored fits can leave the chart seam in a vertex of a hole; the source indices of such faces are always in
     ``pinched_seam_faces``. They are valid and most of them tessellate well, so they are kept by default. With this
     option each of them gets a seam clear of its holes, if that seam qualifies.
+
+    ``keep_contact_lines`` is for a caller that needs mesh nodes where two bodies of one shell touch along a line. A face
+    that had to be built without such a line, because its boundary walks it out and straight back, is recorded in
+    ``retraced_edge_faces`` with the line in ``contact_edges``. With this option the face keeps the line as an internal
+    edge, if the face stays valid with it. It is off by default, because an exchange format can drop internal edges.
     """
 
     def __init__(self, model: AcisModelView, *, backend: str = "auto", stored_fit_margin: float = _STORED_FIT_MARGIN,
-                 avoid_pinched_seams: bool = False):
+                 avoid_pinched_seams: bool = False, keep_contact_lines: bool = False):
         if type(stored_fit_margin) not in (int, float) or not 0.0 < stored_fit_margin <= 64.0:
             raise ValueError("stored_fit_margin must be a finite number in (0, 64]")
         self._stored_fit_margin = stored_fit_margin
@@ -346,6 +351,7 @@ class CadQueryConverter:
         # Faces built without the edges their loops walk out and straight back (_retraced_edges), and refusals.
         self.retraced_edge_faces: list[dict] = []
         self.retraced_edge_refusals: list[dict] = []
+        self._keep_contact_lines = keep_contact_lines
         self._deferred_periodic_seams: dict[int, dict] = {}
         self._avoid_pinched_seams = avoid_pinched_seams
         self.pinched_seam_faces: list[int] = []
@@ -2498,6 +2504,7 @@ class CadQueryConverter:
         if not surface.is_circular() and not surface.is_cylinder():
             return self._elliptical_cone_face(face, surface, loops, placement)
         geometry = self._cone_geometry(face, surface, placement)
+        seams = len(self.periodic_seam_faces)
         from ._cylinder_slits import cylinder_slit_face
         slit_face = cylinder_slit_face(self, face, surface, loops, placement, geometry)
         if slit_face is not None:
@@ -2559,6 +2566,16 @@ class CadQueryConverter:
                 placed = self._patch_face(face, loops, wires, geometry)
                 if placed is not None:
                     result = placed
+            lines = kept_lines(loops)
+            if lines and result.isValid() and seam_meets_a_line(result, lines):
+                # The seam of the chart lies on a line that the face will keep inside: place it clear of the line.
+                from ._analytic_seams import periodic_seam_face
+                untouched = self._trial(lambda: tuple(self._wire(loop, placement) for loop in loops))
+                replaced = len(self.periodic_seam_faces)
+                moved = periodic_seam_face(self, face, loops, untouched, geometry, placement)
+                if moved is not None:
+                    result = moved
+                    del self.periodic_seam_faces[seams:replaced]  # The first seam is not in the result.
             if isosections and result is built and result.isValid():
                 # Evidence only: an isocircle of the band replaces each coedge's trim.
                 self.pcurve_checks.extend(self._band_rim_checks(loops, wires, v_parameters, geometry))
@@ -3662,12 +3679,13 @@ class CadQueryConverter:
             result = periodic_seam_after_heal(self, face, deferred, result)
         elif deferred is not None and healed:
             from ._analytic_seams import periodic_seam_after_heal, seam_pinches_a_hole
-            if seam_pinches_a_hole(result):
+            pinched = seam_pinches_a_hole(result)
+            if pinched:
                 self.pinched_seam_faces.append(face.index)
-                if self._avoid_pinched_seams:
-                    repaired, result = result, periodic_seam_after_heal(self, face, deferred, result)
-                    if result is not repaired:
-                        self.approximated_face_repairs.pop()  # The repair of this face is not in the result.
+            if pinched and self._avoid_pinched_seams or seam_meets_a_line(result, kept_lines(loops)):
+                repaired, result = result, periodic_seam_after_heal(self, face, deferred, result)
+                if result is not repaired:
+                    self.approximated_face_repairs.pop()  # The repair of this face is not in the result.
         if (not result.isValid() and isinstance(surface, ConeSurfaceEntity)
                 and len(self.periodic_seam_refusals) == prior_seam_refusals):
             # Only for a face nothing above could build: two rims with holes.
@@ -4295,6 +4313,16 @@ class CadQueryConverter:
             if at:
                 found[position] = sources[at - 1]
         return found
+
+    def faces_with_contact_lines(self, shape) -> dict[int, int]:
+        """Source face entity of the faces of a converted shape that keep a contact line as an internal edge.
+
+        Keys and values are those of ``source_faces``. A face is traced by its
+        surface, so this does not depend on how the shell was sewn; a face that
+        cannot be traced is left out.
+        """
+        from ._retraced_edges import faces_with_internal_edges
+        return faces_with_internal_edges(self, shape)
 
     def _check_shell_closure(self, component, shell_index, component_index):
         """Qualify edge incidence and orientation before setting OCCT's cache flag."""

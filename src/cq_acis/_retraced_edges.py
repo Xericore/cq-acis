@@ -25,14 +25,23 @@ A line is left out only when nothing depends on it:
 
 Otherwise, and after any failure, the first refusal stands and the records are as they were; ``retraced_edge_refusals``
 says why. The coedge rings of the shell still count the line, so a contact between two bodies stays visible.
+
+Contact lines: where the other two coedges of a line that is left out belong to one other body of the shell, that body
+touches the face there. The record names these edges in ``contact_edges``. A mesh of the face has no nodes on the line,
+and the mesh of the other body has. With ``CadQueryConverter(keep_contact_lines=True)`` the face keeps them as internal
+edges (``internal_edges``): each in a wire of its own, with its exact curve, and ending in the vertex of the boundary
+where it hangs on one. An internal edge bounds nothing, so the area, the side and the boundary wires are those of the face
+without it. A chart seam may not meet such a line, so the qualified
+seam of a cylinder or cone is placed clear of it (``kept_lines``). When one line of a face cannot be kept, the face is
+built without all of them, and ``retraced_edge_refusals`` says why.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
-from .model import EdgeEntity, LoopEntity, RawEntity
+from .model import EdgeEntity, FaceEntity, LoopEntity, RawEntity
 
 METHOD = "edges walked out and straight back left out of the boundary"
 _SAMPLES = 16  # Points per chart direction at which two builds of a face are compared.
@@ -48,8 +57,14 @@ class _Refused(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ReducedLoop(LoopEntity):
-    """A source loop of which only ``coedges_left`` bound the face."""
+    """A source loop of which only ``coedges_left`` bound the face. ``kept`` are the lines the face will keep inside."""
     coedges_left: tuple
+    kept: tuple = ()
+
+
+def kept_lines(loops) -> tuple:
+    """The edges that a face built from ``loops`` will get as internal edges."""
+    return tuple(line for loop in loops if isinstance(loop, ReducedLoop) for line in loop.kept)
 
 
 def cut_loop(coedges):
@@ -82,14 +97,14 @@ def face_without_retraced_edges(converter, face, placement, start):
     try:
         _check_lines(converter, face, placement, reduced)
         records.drop([(start, converter._record_marks())])
-        result = _build(converter, face, placement, reduced)
+        result, row = _build(converter, face, placement, reduced)
     except MemoryError:
         raise
     except Exception as error:  # _Refused, _Refusal, CadQueryConversionError, OCP Standard_*
         records.restore()
         converter.retraced_edge_refusals.append({"face": face.index, "reason": _reason(error)})
         return None
-    converter.retraced_edge_faces.append(_record(face, reduced))
+    converter.retraced_edge_faces.append(row)
     return result
 
 
@@ -116,9 +131,8 @@ def shell_without_contact_lines(converter, shell, faces, built, placement, spans
                 marks = converter._record_marks()
                 try:
                     _check_lines(converter, face, placement, found[index])
-                    shape = _build(converter, face, placement, found[index])
-                    _check_same_region(converter, first, shape)
-                    rows.append(_record(face, found[index]))
+                    shape, row = _build(converter, face, placement, found[index], first)
+                    rows.append(row)
                 except MemoryError:
                     raise
                 except Exception as error:  # The face keeps its line.
@@ -204,6 +218,7 @@ class _Reduced:
     loops: tuple    # the loops that still bound the face, of all
     cut: tuple      # the coedges that are left out
     changed: tuple  # the indices of the loops they were in
+    contact: tuple  # the edges of ``cut`` on which another body touches the face
 
 
 def _loops(converter, face):
@@ -224,7 +239,22 @@ def _reduced_loops(converter, face, among=None):
                 continue
             loop = ReducedLoop(loop.raw, loop.pattern, loop.next_loop, loop.coedge, loop.face, left)
         loops.append(loop)
-    return _Reduced(tuple(loops), tuple(cut), tuple(changed)) if cut else None
+    return _Reduced(tuple(loops), tuple(cut), tuple(changed), _contact_edges(converter, face, cut)) if cut else None
+
+
+def _contact_edges(converter, face, cut):
+    """The edges of the coedges ``cut`` of ``face`` whose other two coedges belong to one other body of its shell."""
+    from ._nonmanifold_split import nonmanifold_rings, split_bodies
+    if face.shell.is_null:
+        return ()
+    shell = converter.model.resolve(face.shell)
+    faces = converter._linked_entities(shell.face, FaceEntity, "next_face", context=f"shell ${shell.index} faces")
+    rings = nonmanifold_rings(converter, faces)
+    plain = {edge: ring for edge, ring in rings.items() if len(ring) == 2}
+    # With such an edge alone as the contact, the shell falls into bodies that each use its four coedges in one pair. The
+    # face uses it twice, so the other pair is that of one other body.
+    return tuple(edge for edge in sorted({coedge.edge.index for coedge in cut})
+                 if edge in rings and split_bodies(faces, {**plain, edge: rings[edge]}) is not None)
 
 
 def _check_lines(converter, face, placement, reduced):
@@ -276,18 +306,158 @@ def _check_exact(converter, reduced):
             raise _Refused(f"edge ${coedge.edge.index} has no exact source curve")
 
 
-def _build(converter, face, placement, reduced):
-    result = converter._face_of_loops(face, placement, reduced.loops)
-    if result is None:
-        raise _Refused("the face is invalid without the line as well")
+def _build(converter, face, placement, reduced, first=None):
+    """``(face, record row)`` without the edges cut. ``first`` is the accepted face it replaces, if there is one."""
+    def built(loops):
+        result = converter._face_of_loops(face, placement, loops)
+        if result is None:
+            raise _Refused("the face is invalid without the line as well")
+        if first is not None:
+            _check_same_region(converter, first, result)
+        return result
+
+    if converter._keep_contact_lines and reduced.contact:
+        marks = converter._record_marks()
+        try:
+            lines = _lines(converter, placement, reduced)
+            result = _with_internal_edges(converter, built(_with_lines(converter, reduced.loops, lines)), lines)
+            return result, _record(face, reduced, reduced.contact)
+        except MemoryError:
+            raise
+        except Exception as error:  # The face is built without its lines.
+            converter._drop_records(marks)
+            converter.retraced_edge_refusals.append(
+                {"face": face.index, "reason": f"contact line not kept: {_reason(error)}"})
+    return built(reduced.loops), _record(face, reduced)
+
+
+# ------------------------------------------------------------------ contact lines as internal edges
+
+def _lines(converter, placement, reduced):
+    """The contact edges as built from the source, one per edge."""
+    from OCP.TopAbs import TopAbs_FORWARD
+    from OCP.TopoDS import TopoDS
+    uses = {coedge.edge.index: coedge for coedge in reduced.cut}
+    built = converter._trial(lambda: [converter._edge(uses[edge], placement) for edge in reduced.contact])
+    return tuple(TopoDS.Edge_s(edge.wrapped.Oriented(TopAbs_FORWARD)) for edge in built)
+
+
+def _with_lines(converter, loops, lines):
+    """``loops``, the first of which names the lines for the constructions that place a chart seam."""
+    if not loops:
+        return loops
+    first = loops[0]
+    if not isinstance(first, ReducedLoop):
+        first = ReducedLoop(first.raw, first.pattern, first.next_loop, first.coedge, first.face,
+                            tuple(converter._coedges(first)))
+    return (replace(first, kept=lines), *loops[1:])
+
+
+def seam_meets_a_line(face, lines) -> bool:
+    """Whether a chart seam of ``face`` meets one of the edges ``lines``."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    seams = [edge.wrapped for edge in face.Edges() if BRep_Tool.IsClosed_s(edge.wrapped, face.wrapped)] if lines else []
+    return any(BRepExtrema_DistShapeShape(line, seam).Value() <= BRep_Tool.Tolerance_s(line) + BRep_Tool.Tolerance_s(seam)
+               for line in lines for seam in seams)
+
+
+def _with_internal_edges(converter, face, lines):
+    """``face`` with every edge of ``lines`` as an internal edge in a wire of its own; raises when it does not qualify."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_FORWARD, TopAbs_INTERNAL
+    from OCP.TopoDS import TopoDS, TopoDS_Iterator, TopoDS_Wire
+    from ._touching_wires import AREA_AGREEMENT, _area
+    if seam_meets_a_line(face, lines):
+        raise _Refused("the chart seam meets the line")
+    builder, forward = BRep_Builder(), TopoDS.Face_s(face.wrapped.Oriented(TopAbs_FORWARD))
+    lines = _on_boundary_vertices(face, lines)
+    for line in lines:
+        _attach_uv_curve(converter, forward, line)
+    # The surface, the tolerance and the boundary wires are those of ``face``: only the internal wires are new.
+    new, wires = TopoDS.Face_s(forward.EmptyCopied()), TopoDS_Iterator(forward)
+    while wires.More():
+        builder.Add(new, wires.Value())
+        wires.Next()
+    for line in lines:
+        wire = TopoDS_Wire()
+        builder.MakeWire(wire)
+        builder.Add(wire, line.Oriented(TopAbs_INTERNAL))
+        builder.Add(new, wire)
+    result = converter.cq.Face(TopoDS.Face_s(new.Oriented(face.wrapped.Orientation())))
+    if not result.isValid():
+        raise _Refused("the face is invalid with the line as an internal edge")
+    before, after = _area(face.wrapped), _area(result.wrapped)
+    if not abs(after - before) <= AREA_AGREEMENT * abs(before):
+        raise _Refused(f"the area changes from {before!r} to {after!r}")
     return result
+
+
+def _on_boundary_vertices(face, lines):
+    """``lines``, ending in the vertices of ``face`` and of each other where they meet them: a spur hangs on the boundary, and
+    the kernel accepts two wires that touch only in a common vertex."""
+    from OCP.BRep import BRep_Tool
+    from OCP.ShapeBuild import ShapeBuild_Edge
+    from OCP.TopExp import TopExp
+    known, joined = [vertex.wrapped for vertex in face.Vertices()], []
+
+    def shared(vertex):
+        point = BRep_Tool.Pnt_s(vertex)
+        gap, nearest = min(((BRep_Tool.Pnt_s(other).Distance(point), k) for k, other in enumerate(known)), default=(math.inf, 0))
+        if gap <= (BRep_Tool.Tolerance_s(known[nearest]) if known else 0.):
+            return known[nearest]
+        known.append(vertex)
+        return vertex
+    for line in lines:
+        joined.append(ShapeBuild_Edge().CopyReplaceVertices(
+            line, shared(TopExp.FirstVertex_s(line)), shared(TopExp.LastVertex_s(line))))
+    return joined
+
+
+def _attach_uv_curve(converter, face, line):
+    """Give ``line`` its UV curve on the surface of ``face``, in the period of the chart that the face covers."""
+    from OCP.BRep import BRep_Builder, BRep_Tool
+    from OCP.BRepTools import BRepTools
+    from OCP.ShapeFix import ShapeFix_Edge
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.gp import gp_Vec2d
+    from ._supported_curves import deviation
+    surface, here = BRep_Tool.Surface_s(face), TopLoc_Location()
+    ShapeFix_Edge().FixAddPCurve(line, surface, here, False)
+    first, last = BRep_Tool.Range_s(line)
+    pcurve, box = BRep_Tool.CurveOnSurface_s(line, surface, here, 0., 0.).Copy(), BRepTools.UVBounds_s(face)
+    # No chart seam meets the line, so one period holds all of it: that of its middle.
+    middle = pcurve.Value((first + last) / 2)
+    turns = [math.floor((at - low) / period()) * period() if periodic else 0. for at, low, periodic, period in (
+        (middle.X(), box[0], surface.IsUPeriodic(), surface.UPeriod), (middle.Y(), box[2], surface.IsVPeriodic(), surface.VPeriod))]
+    pcurve.Translate(gp_Vec2d(-turns[0], -turns[1]))
+    if not deviation(BRep_Tool.Curve_s(line, 0., 0.), pcurve, surface, first, last) <= converter.tolerance:
+        raise _Refused("the line is off the surface")
+    builder = BRep_Builder()
+    builder.UpdateEdge(line, pcurve, surface, here, BRep_Tool.Tolerance_s(line))
+    builder.Range(line, surface, here, first, last)
+
+
+def faces_with_internal_edges(converter, shape) -> dict:
+    """``CadQueryConverter.faces_with_contact_lines``."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    from ._paired_rings import traced_faces
+    kept = {row["face"] for row in converter.retraced_edge_faces if row["internal_edges"]}
+    built = [item for faces in converter._built_faces.values() for item in faces]
+    numbers = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape.wrapped, TopAbs_FACE, numbers)
+    return {numbers.FindIndex(face): origin[0] for face, origin in (traced_faces(built, shape) if kept else ())
+            if origin is not None and origin[0] in kept}
 
 
 # ------------------------------------------------------------------ records
 
-def _record(face, reduced):
+def _record(face, reduced, internal=()):
     return {"face": face.index, "loops": list(reduced.changed),
             "edges": sorted({coedge.edge.index for coedge in reduced.cut}),
+            "contact_edges": list(reduced.contact), "internal_edges": list(internal),
             "coedges": [coedge.index for coedge in reduced.cut], "method": METHOD}
 
 

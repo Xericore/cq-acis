@@ -461,6 +461,7 @@ def _check_seam_boundaries(converter, result, surface, boundaries):
 # The seam keeps this multiple of the face's largest edge/vertex tolerance away from every source vertex and
 # every hole, so that no split point of the seam can be merged with, or mistaken for, a source vertex.
 _SEAM_CLEARANCE_FACTOR = 100.0
+_LINE_SAMPLES = 64  # Intervals at which the span of a line inside the face is read.
 # Exact-inverse UV samples per edge; the count doubles until the UV curve meets the edge's own tolerance.
 _UV_SAMPLES = (33, 65, 129, 257, 513, 1025, 2049)
 # Largest relative difference between the area of a face whose seam crosses holes and that of its 3D source loops.
@@ -489,6 +490,8 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
     unseamed face leaves BRepLib_MakeFace; the caller applies the face sense. Anything else returns None (the
     caller's geometry.face_invalid) and is recorded in ``converter.periodic_seam_refusals``.
 
+    It also keeps clear of the contact lines that the face will keep inside (``_retraced_edges.kept_lines``).
+
     Only when the holes leave no such parameter, the seam crosses holes: see ``_crossing_parameter``. Such a face
     must also pass ``_check_boundary_contacts``, and its area must be that of the 3D source loops.
 
@@ -501,6 +504,7 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.Geom import Geom_ConicalSurface, Geom_CylindricalSurface
     from OCP.TopoDS import TopoDS
+    from ._retraced_edges import kept_lines
 
     handover = {} if default_cut_refused is None else dict(default_cut_refused=default_cut_refused)
 
@@ -532,7 +536,8 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
         if default_cut_refused is not None:
             _check_boundary_contacts(converter, wires)
         # A deferred face already holds the copies taken before the heal ran (and used nowhere else).
-        result, record = _compose_periodic_seam(converter, wires if after_heal else copied(wires), geometry)
+        result, record = _compose_periodic_seam(converter, wires if after_heal else copied(wires), geometry,
+                                                kept_lines(loops))
         converter.periodic_seam_faces.append(dict(face=face.index, loops=[loop.index for loop in loops],
             edges=[co.edge.index for loop in loops for co in converter._coedges(loop)],
             method=('periodic chart seam clear of every source vertex and hole; exact-inverse UV curves; '
@@ -963,13 +968,14 @@ def _free_parameter(intervals):
     return (start + width / 2) % two_pi
 
 
-def _crossing_parameter(loops, holes, chart, clearance):
+def _crossing_parameter(loops, holes, chart, clearance, inside=()):
     """The seam parameter of a band whose holes leave no generator free, or None.
 
     The seam may run through holes, but keeps the clearance from every source vertex and from both turning points
     in u of every hole, so that it passes from one side of a hole to the other. Of the gaps left the widest is taken.
+    The spans ``inside`` are forbidden as a whole.
     """
-    forbidden = []
+    forbidden = list(inside)
     for loop in loops:
         for u, v in loop['vertices']:
             half = clearance / chart.radius(v)
@@ -1032,7 +1038,19 @@ def _source_loop_area(sources, surface, natural):
     raise ValueError('the area of the source loops does not converge')
 
 
-def _compose_periodic_seam(converter, wires, geometry):
+def _line_span(line, chart, clearance):
+    """The span of u that an edge inside the face covers, with the clearance on both sides."""
+    from OCP.BRep import BRep_Tool
+    curve, (first, last) = BRep_Tool.Curve_s(line, 0., 0.), BRep_Tool.Range_s(line)
+    us, half = [], 0.
+    for step in range(_LINE_SAMPLES + 1):
+        u, v = chart.inverse(curve.Value(first + (last - first) * step / _LINE_SAMPLES))
+        us.append(u + round(((us[-1] if us else u) - u) / (2 * math.pi)) * 2 * math.pi)
+        half = max(half, clearance / chart.radius(v))
+    return min(us) - half, max(us) + half
+
+
+def _compose_periodic_seam(converter, wires, geometry, lines=()):
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepTools import BRepTools_WireExplorer
     from OCP.Geom import Geom_RectangularTrimmedSurface
@@ -1138,12 +1156,13 @@ def _compose_periodic_seam(converter, wires, geometry):
     for hole in holes:
         half = clearance / min(chart.radius(v) for _, v in hole['samples'])
         forbidden.append((hole['span'][0] - half, hole['span'][1] + half))
-    theta = _free_parameter(forbidden)
+    inside = [_line_span(line, chart, clearance) for line in lines]
+    theta = _free_parameter(forbidden + inside)
     crossing = theta is None and bool(holes)
     if crossing:
-        theta = _crossing_parameter(loops, holes, chart, clearance)
+        theta = _crossing_parameter(loops, holes, chart, clearance, inside)
     if theta is None:
-        raise _Refusal('no seam parameter clear of every source vertex and hole')
+        raise _Refusal('no seam parameter clear of every source vertex' + (', hole and contact line' if lines else ' and hole'))
     if crossing:
         _check_boundary_contacts(converter, wires)
 
