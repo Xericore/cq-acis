@@ -15,7 +15,7 @@ curve or surface; see [stored approximations](#stored-b-spline-approximations).
 | Cylinders | Circular and elliptical cylinders |
 | Circular cones | Supported trims, including a complete circular rim with a verifiable apex |
 | Elliptical cones | Two complete coaxial elliptic sections on the positive nappe, with aligned axes and the same minor/major ratio in `(0, 1)` |
-| Spheres | Closed loopless spheres, qualified periodic bands, complete circular boundaries, and trims that meet at a pole; intersecting holes and non-circular cuts are unsupported |
+| Spheres | Closed loopless spheres, qualified periodic bands, complete circular boundaries, trims that meet at a pole, and one loop around the source pole as described [below](#a-sphere-face-around-the-source-pole-unreleased); intersecting holes and non-circular cuts are unsupported |
 | Tori | Regular ring tori, including closed loopless faces and qualified periodic bands; the outer branch of horn and spindle tori as described [below](#singular-points-of-analytic-supports-unreleased) |
 | Explicit NURBS | Experimental clamped, nonperiodic curves and surfaces in the profiles below; the splines of text records as described in [SAT/SMT text support](sat-support.md#splines) |
 | Procedural curves and surfaces | The saved B-spline fit, as derived geometry within its saved fit tolerance |
@@ -41,6 +41,30 @@ solid with a wrong volume, or was refused (`periodic band has an empty or
 ambiguous domain`) on the outer branch of a spindle torus. Since 0.4.8 the flag
 has no part in the side of a face. A model without such a flag converts to the
 same shape as before.
+
+## A sphere face around the source pole (unreleased)
+
+A face that holds a pole of its sphere, but whose loop has no trim through it, is
+usually invalid on the source chart. Only then is it built again on another chart
+of the same sphere, with unchanged boundary curves. (Not covered: a face larger
+than a hemisphere can pass on the source chart with a negative area.) `sphere_chart_faces` records the
+chart and its `kind`, `sphere_chart_refusals` the reasons against it. *m* is the
+mean direction of the boundary.
+
+- The boundary stays within 80 degrees of *m*: the face that holds *m* (`cap`) has
+  both poles and the seam outside, at least 10 degrees off the boundary. The face
+  on the other side (`cap_complement`) carries one pole and a seam.
+- The boundary reaches farther, as that of a quarter sphere between two half
+  circles does (`patch`): the chart is chosen by its measured distance, which must
+  be at least the same 10 degrees along the whole curves (`clearance_deg`). The
+  boundary must run once around *m*. The new face must have the area that the 3D
+  source loop encloses (`loop_area_mm2`) and lie to the left of every source edge,
+  seen from the source normal.
+
+A wide boundary stays refused when no chart keeps both poles and the seam outside
+the face and 10 degrees off: there must be room for half a great circle beside the
+face. Between two half circles there is none from an opening of about 160 degrees
+on.
 
 ## Singular points of analytic supports (unreleased)
 
