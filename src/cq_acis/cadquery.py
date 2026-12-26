@@ -34,6 +34,7 @@ from .model import (
     Vec3,
     VertexEntity,
 )
+from ._retraced_edges import ReducedLoop
 
 if TYPE_CHECKING:
     import cadquery as cq
@@ -342,6 +343,9 @@ class CadQueryConverter:
         # Sphere faces rebuilt on a qualified chart of the same sphere (_sphere_charts), and refusals.
         self.sphere_chart_faces: list[dict] = []
         self.sphere_chart_refusals: list[dict] = []
+        # Faces built without the edges their loops walk out and straight back (_retraced_edges), and refusals.
+        self.retraced_edge_faces: list[dict] = []
+        self.retraced_edge_refusals: list[dict] = []
         self._deferred_periodic_seams: dict[int, dict] = {}
         self._avoid_pinched_seams = avoid_pinched_seams
         self.pinched_seam_faces: list[int] = []
@@ -689,6 +693,8 @@ class CadQueryConverter:
         return tuple(entities)
 
     def _coedges(self, loop: LoopEntity) -> tuple[CoedgeEntity, ...]:
+        if isinstance(loop, ReducedLoop):
+            return loop.coedges_left
         if loop.coedge.is_null:
             raise CadQueryConversionError(f"loop ${loop.index} has no coedge")
 
@@ -3595,6 +3601,18 @@ class CadQueryConverter:
         self.knot_period_faces.append({"face": source_face.index, "shift": tuple(shift), "uv_box": tuple(box)})
 
     def _face(self, face: FaceEntity, placement: _Placement):
+        start = self._record_marks()
+        result = self._face_of_loops(face, placement)
+        if result is None:
+            # Fallback only: a face nothing could build may hold edges that bound nothing.
+            from ._retraced_edges import face_without_retraced_edges
+            result = face_without_retraced_edges(self, face, placement, start)
+        if result is None:
+            raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
+        return result
+
+    def _face_of_loops(self, face: FaceEntity, placement: _Placement, loops=None):
+        """The face of ``loops`` (default: its source loops), or ``None`` when every construction leaves it invalid."""
         prior_seam_refusals = len(self.periodic_seam_refusals)
         self._coedge_edges = {}  # Only edges built for this face are checked against it.
         self._loop_senses_kept = False
@@ -3609,12 +3627,13 @@ class CadQueryConverter:
             raise CadQueryConversionError(
                 f"face ${face.index} surface: unsupported geometry {actual}", code="geometry.surface_unsupported"
             )
-        loops = self._linked_entities(
-            face.loop,
-            LoopEntity,
-            "next_loop",
-            context=f"face ${face.index} loops",
-        )
+        if loops is None:
+            loops = self._linked_entities(
+                face.loop,
+                LoopEntity,
+                "next_loop",
+                context=f"face ${face.index} loops",
+            )
         if not loops and not isinstance(surface, (SphereSurfaceEntity, TorusSurfaceEntity)):
             raise CadQueryConversionError(f"face ${face.index} has no loop")
         for loop in loops:
@@ -3666,7 +3685,7 @@ class CadQueryConverter:
             if reordered is not None:
                 result = reordered
         if not result.isValid():
-            raise CadQueryConversionError(f"face ${face.index}: face is invalid", code="geometry.face_invalid")
+            return None
         if healed and self._loop_senses_kept:
             # The heal picks one of the two bands of loops winding around a periodic surface and does not
             # look at their senses.
@@ -3999,9 +4018,34 @@ class CadQueryConverter:
                     f"face ${face.index} belongs to shell ${face.shell.index}, "
                     f"not ${shell.index}"
                 )
+        built, spans = [], {}
+        try:
+            for face in faces:
+                start = self._record_marks()
+                built.append((face.index, self._face(face, placement)))
+                spans[face.index] = start, self._record_marks()
+        except CadQueryConversionError:
+            raise
+        except Exception as error:
+            raise CadQueryConversionError(
+                f"shell ${shell.index}: CadQuery could not sew the faces"
+            ) from error
+        before = self._record_marks()
+        try:
+            return self._sewn_shell(shell, faces, built)
+        except CadQueryConversionError as error:
+            refused = error
+        # Fallback only: the free edges of a line that a face walks out and back can be sewn to the wrong coedges.
+        from ._retraced_edges import shell_without_contact_lines
+        components = shell_without_contact_lines(self, shell, faces, built, placement, spans, before)
+        if components is None:
+            raise refused
+        return components
+
+    def _sewn_shell(self, shell, faces, built) -> tuple[cq.Shell, ...]:
+        """The checked components that sewing makes of the converted faces of one source shell."""
         sewn_before = len(self._sewn_faces)
         try:
-            built = [(face.index, self._face(face, placement)) for face in faces]
             self._built_faces[shell.index] = built
             # Only a shell with a source edge of more than 2 coedges is split, before
             # sewing; a refusal (None) continues on the sewing path unchanged (_nonmanifold_split).

@@ -186,6 +186,34 @@ is refused, `paired_ring_refusals` records the reason, and the first shell
 stands with its own verdict. An edge that one face uses twice, or that has more
 than four coedges, is left as it is.
 
+## Edges that a boundary walks out and straight back (unreleased)
+
+Where another part of the body touches a face along a line, the source can store
+that line in the loops of the touched face: as a loop of its own, or as a spur in
+a loop. A slit that ends inside a face has the same form. The two coedges use one
+edge in opposite senses directly after each other and enclose nothing. The kernel
+refuses many such wires. Where it accepts one, sewing can join a free edge of the
+line with the wrong coedge.
+
+Only for a face that every other construction leaves invalid, and for a shell that
+was refused although all its faces were built, the face is built again without the
+line, by the same constructions and checks. In a refused shell this is done for
+lines on an edge with more than two coedges, and the new face has to have the area,
+the points and the normals of the first one. The line is left out only when
+
+- it is open: no closed edge, no ring of edges, and not tied to the boundary at
+  both ends;
+- it stays clear of every other loop of the face and overlaps no other edge in
+  part;
+- its edges have exact source curves and its coedges no saved UV curve;
+- the surface has no saved chart range and the placement does not mirror.
+
+A plane, cylinder or cone without another loop has no region and stays refused; a
+sphere or torus without another loop is the whole surface. If the second attempt is
+refused too, the first refusal is reported. `retraced_edge_faces` records the
+source face, loops, edges and coedges that were left out, `retraced_edge_refusals`
+the reasons against it. The coedge rings of the source still count the line.
+
 ## Shells that the kernel turns inside out (unreleased)
 
 The kernel decides with one line through the first face of a shell on which side
