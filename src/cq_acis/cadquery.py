@@ -2500,6 +2500,7 @@ class CadQueryConverter:
     ):
         from OCP.BRepAdaptor import BRepAdaptor_Curve
         from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.TopoDS import TopoDS
 
         if not surface.is_circular() and not surface.is_cylinder():
             return self._elliptical_cone_face(face, surface, loops, placement)
@@ -2515,6 +2516,7 @@ class CadQueryConverter:
         apex_face = self._cone_apex_face(face, surface, loops, placement, geometry)
         if apex_face is not None:
             return apex_face
+        flip = face.reversed != (surface.cos_half_angle < 0)
         try:
             isosections = self._is_full_revolution_face(loops)
             oblique_sections = False
@@ -2530,11 +2532,16 @@ class CadQueryConverter:
                                                   (adaptor.LastParameter() - adaptor.FirstParameter()))
                             _, v_parameter = geometry.uv(Vec3(point.X(), point.Y(), point.Z()))
                             values.append(v_parameter)
-                        if max(values) - min(values) > geometry.tolerance * 10:
-                            if not surface.is_cylinder() or not surface.is_circular():
-                                raise CadQueryConversionError("full revolution boundary is not an isocurve")
-                            isosections = False
-                            oblique_sections = True
+                        if surface.is_cylinder() and surface.is_circular():
+                            # A plane or a torus bend beside the band keeps the source circle, so the
+                            # level cut at values[0] may replace it only within the model tolerance. The
+                            # samples can fall short of the largest distance by 6 %; a rim that close to
+                            # the limit is cut level, and sewing decides.
+                            if max(abs(value - values[0]) for value in values) > geometry.tolerance:
+                                isosections = False
+                                oblique_sections = True
+                        elif max(values) - min(values) > geometry.tolerance * 10:
+                            raise CadQueryConversionError("full revolution boundary is not an isocurve")
                         v_parameters.append(values[0])
             if isosections:
                 lower_v = min(v_parameters)
@@ -2549,8 +2556,16 @@ class CadQueryConverter:
                 )
             else:
                 wires = self._cone_wires(face, surface, loops, placement, geometry)
-                builder = self._face_on_natural_side(geometry.surface, loops, wires,
-                                                     face.reversed != (surface.cos_half_angle < 0), placement)
+                if oblique_sections and placement.orientation_sign < 0:
+                    # The mirror turned every loop against the surface normal. The rims are turned back
+                    # together, unless the flip below does it, and the seam is checked against them.
+                    if not flip:
+                        wires = tuple(self.cq.Wire(TopoDS.Wire_s(wire.wrapped.Reversed())) for wire in wires)
+                    builder = BRepBuilderAPI_MakeFace(geometry.surface, wires[0].wrapped, False)
+                    builder.Add(wires[1].wrapped)
+                    builder.Build()
+                else:
+                    builder = self._face_on_natural_side(geometry.surface, loops, wires, flip, placement)
             if not builder.IsDone():
                 raise ValueError(f"OCP face builder error {builder.Error()}")
             result = built = self.cq.Face(builder.Face())
@@ -2588,7 +2603,7 @@ class CadQueryConverter:
         # ACIS cone sense: away from the axis for cos > 0, toward it for
         # cos < 0; the OCCT surface (frame axis axis*cos) always points away,
         # and surface.reversed is ACIS reverse_u, a parameter direction.
-        if face.reversed != (surface.cos_half_angle < 0):
+        if flip:
             result = self._reverse_face(result)
         return result
 

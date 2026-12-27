@@ -3,6 +3,9 @@
 Such a band is cut from its surface at two constant heights, so an isocircle bounds the face in place of each
 source circle. These tests pin the row that records how far the two are apart. The expected distances come from
 the source records and the finished face, by plain vector arithmetic, not from the UV curves of the check.
+
+A rim of a circular cylinder that such a cut would miss by more than the model resolution keeps its source circle
+instead. A plane beside it keeps that circle too, so the tests of this rule convert whole closed shells.
 """
 from dataclasses import replace
 import math
@@ -100,6 +103,101 @@ def rims_of(face):
     return found
 
 
+def slanted(height, off, *, radius=RADIUS, middle=False, up=False):
+    """(circle, normal of its plane toward +z): tilted so that a cut at the height of its first point is ``off`` away.
+
+    The first point is the highest one, or with ``middle`` one half way between the highest and the lowest.
+    """
+    tilt = math.asin(off / radius / (1 if middle else 2))
+    high, side = a.Vec3(math.cos(tilt), 0, math.sin(tilt)), a.Vec3(0, 1, 0)
+    normal = high.cross(side)
+    return (ellipse(a.Vec3(0, 0, height), normal if up else normal * -1., radius, major=side if middle else high),
+            normal)
+
+
+def closed_body(rims, faces, matrix=None):
+    """A body of one shell. ``rims`` are full circles; a face is (surface, reversed, ((rim, coedge reversed), ...))."""
+    ref, null = a.EntityRef, a.NULL_REF
+    entries = [None] * 3
+
+    def add(make):
+        entries.append(None)
+        entries[-1] = make(len(entries) - 1)
+        return len(entries) - 1
+
+    edges, uses = [], [[] for _ in rims]
+    for rim in rims:
+        curve = add(lambda i: replace(rim, raw=raw(i, "ellipse-curve")))
+        point = add(lambda i: a.PointEntity(raw(i, "point"), null, rim.evaluate(0)))
+        vertex = add(lambda i: a.VertexEntity(raw(i, "vertex"), null, ref(i + 1), ref(point)))
+        edges.append(add(lambda i: a.EdgeEntity(raw(i, "edge"), null, ref(vertex), 0., ref(vertex), 2 * math.pi, null,
+                                                ref(curve), False, None)))
+    numbers = [add(lambda i: None) for _ in faces]
+    for number, following, (surface, face_reversed, boundary) in zip(numbers, [*numbers[1:], None], faces):
+        support = add(lambda i: replace(surface, raw=raw(i, surface.raw.type_name)))
+        loops = [add(lambda i: None) for _ in boundary]
+        for loop, after, (rim, turned) in zip(loops, [*loops[1:], None], boundary):
+            coedge = add(lambda i: a.CoedgeEntity(raw(i, "coedge"), null, ref(i), ref(i), null, ref(edges[rim]), turned,
+                                                  ref(loop), null))
+            uses[rim].append(coedge)
+            entries[loop] = a.LoopEntity(raw(loop, "loop"), null, null if after is None else ref(after), ref(coedge),
+                                         ref(number))
+        entries[number] = a.FaceEntity(raw(number, "face"), null, null if following is None else ref(following),
+                                       ref(loops[0]), ref(2), null, ref(support), face_reversed, False, None)
+    for one, other in uses:
+        entries[one] = replace(entries[one], partner_coedge=ref(other))
+        entries[other] = replace(entries[other], partner_coedge=ref(one))
+    placed = null
+    if matrix is not None:
+        placed = ref(add(lambda i: a.TransformEntity(raw(i, "transform"), matrix, 1., True, False, False)))
+    entries[0] = a.BodyEntity(raw(0, "body"), null, ref(1), null, placed)
+    entries[1] = a.LumpEntity(raw(1, "lump"), null, null, ref(2), ref(0))
+    entries[2] = a.ShellEntity(raw(2, "shell"), null, null, null, ref(numbers[0]), null, ref(1))
+    return a.AcisModel(a.AcisMetadata(units_mm=1., resabs=1e-6), tuple(entries))
+
+
+def plane(height, normal):
+    return a.PlaneSurfaceEntity(raw(0, "plane-surface"), a.NULL_REF, a.Vec3(0, 0, height), normal,
+                                normal.cross(a.Vec3(0, 1, 0)).normalized(), False, None, None)
+
+
+def drum(rims, *, cosine=1., matrix=None):
+    """A solid cylinder between two planes, a band between each two of ``rims`` (from ``slanted``, the first one up)."""
+    circles, normals = zip(*rims)
+    surface, last = replace(cylinder(RADIUS), cos_half_angle=cosine), len(rims) - 1
+    faces = [(plane(circles[0].center.z, normals[0] * -1.), False, ((0, True),))]
+    faces += [(surface, cosine < 0, ((i, i > 0), (i + 1, False))) for i in range(last)]
+    faces += [(plane(circles[last].center.z, normals[last]), False, ((last, True),))]
+    return closed_body(circles, faces, matrix)
+
+
+def tube(off, *, middle=False, cosine=1., matrix=None):
+    """A tube of radii 2 and 3 mm: its inner band looks toward the axis, so the face is reversed."""
+    circles, normals = zip(*(slanted(height, off * radius / RADIUS, radius=radius, middle=middle, up=height == 0)
+                             for radius in (RADIUS, 3.) for height in (0., HEIGHT)))
+    inner, outer = (replace(cylinder(radius), cos_half_angle=cosine) for radius in (RADIUS, 3.))
+    return closed_body(circles, [
+        (plane(0., normals[0] * -1.), False, ((2, True), (0, False))),
+        (plane(HEIGHT, normals[1]), False, ((3, True), (1, False))),
+        (outer, cosine < 0, ((2, False), (3, False))), (inner, cosine > 0, ((0, True), (1, True)))], matrix)
+
+
+def with_tolerant_rim(model, rim, saved):
+    """``model`` with the edge of ``rim`` and its two coedges as tolerant records (ASM 22300) of the bound ``saved``."""
+    entries, null = list(model.entities), a.NULL_REF
+    edge = [entry for entry in entries if isinstance(entry, a.EdgeEntity)][rim]
+    uses = [entry for entry in entries if isinstance(entry, a.CoedgeEntity) and entry.edge.index == edge.index]
+    for use in uses:
+        interval = (-2 * math.pi, 0.) if use.reversed else (0., 2 * math.pi)
+        entries[use.index] = raw(use.index, "tcoedge-coedge", (
+            null, use.next_coedge, use.previous_coedge, use.partner_coedge, use.edge,
+            b"\x0a" if use.reversed else b"\x0b", use.loop, 0, null, *interval, null, 0, "null_curve"))
+    entries[edge.index] = raw(edge.index, "tedge-edge", (
+        null, edge.start_vertex, 0., edge.end_vertex, 2 * math.pi, a.EntityRef(uses[0].index), edge.curve, b"\x0b",
+        "tangent", saved, 21800))
+    return replace(model, entities=tuple(entries), metadata=replace(model.metadata, save_version=22300))
+
+
 def source_distance(converter, coedge, face, placed=PLAIN):
     """The largest distance of the saved circle of ``coedge`` from the edge that bounds ``face`` there."""
     curve = converter.model.entities[coedge + 4]  # numbered by bounded_face
@@ -176,23 +274,37 @@ class BandDeviationTests(unittest.TestCase):
         self.assertEqual({row["tolerance_mm"] for row in rows.values()}, {1e-6})
         return rows, {coedge: source_distance(converter, coedge, face, placed) for coedge in rows}
 
-    def test_a_tilted_rim_the_band_accepts_reports_more_than_its_limit(self):
-        # The circle's two extreme heights are 4e-6 mm apart; the band is cut at the height of its first point.
-        source = bounded_face(cylinder(RADIUS), [circle(0., RADIUS), tilted_rim(RADIUS, HEIGHT, 1e-6)])
+    def test_a_tilted_rim_within_the_limit_reports_the_distance_of_the_cut(self):
+        # The circle's two extreme heights are 8e-7 mm apart; the band is cut at the height of its first point.
+        source = bounded_face(cylinder(RADIUS), [circle(0., RADIUS), tilted_rim(RADIUS, HEIGHT, 2e-7)])
         rows, measured = self.rows(source)
-        self.assertAlmostEqual(rows[9]["max_deviation_mm"], 4e-6, delta=1e-10)
-        self.assertAlmostEqual(measured[9], 4e-6, delta=1e-10)
-        self.assertEqual(rows[9]["tolerance_mm"], 1e-6)
-        self.assertGreater(rows[9]["max_deviation_mm"], rows[9]["tolerance_mm"])
+        self.assertAlmostEqual(rows[9]["max_deviation_mm"], 8e-7, delta=1e-10)
+        self.assertAlmostEqual(measured[9], 8e-7, delta=1e-10)
 
-    def test_the_saved_bound_of_a_tolerant_rim_is_not_the_limit(self):
-        # The saved bound (7.7e-4 mm) would admit the tilted circle.
+    def test_a_tilted_rim_beyond_the_limit_keeps_its_source_circle(self):
+        # The heights are 4e-6 mm apart: the level cut would miss the circle by that much.
+        source = bounded_face(cylinder(RADIUS), [circle(0., RADIUS), tilted_rim(RADIUS, HEIGHT, 1e-6)])
+        converter, face = convert(source)
+        self.assertLess(source_distance(converter, 9, face), 1e-11)
+        record, = converter.periodic_seam_faces
+        self.assertLessEqual(record["max_deviation_mm"], 1e-8)
+        self.assertEqual(record["tolerance_mm"], 1e-6)
+        # That construction attaches a UV curve to each circle, and the check of it writes the row.
+        self.assertEqual([row["coedge"] for row in converter.pcurve_checks], [3, 9])
+        for row in converter.pcurve_checks:
+            self.assertLessEqual(row["max_deviation_mm"], 1e-8)
+
+    def test_a_tolerant_tilted_rim_keeps_its_source_circle_too(self):
+        # The saved bound (7.7e-4 mm) would admit the level cut; it is not the limit of the cut.
         from test_tolerant_revolution_faces import make_tolerant
         source = bounded_face(cylinder(RADIUS), [circle(0., RADIUS), tilted_rim(RADIUS, HEIGHT, 1e-6)])
         source = replace(source, metadata=replace(source.metadata, save_version=22300))
-        rows, _ = self.rows(make_tolerant(source, 8, 7.7e-4))
-        self.assertAlmostEqual(rows[9]["max_deviation_mm"], 4e-6, delta=1e-10)
-        self.assertEqual(rows[9]["tolerance_mm"], 1e-6)
+        converter, face = convert(make_tolerant(source, 8, 7.7e-4))
+        self.assertLess(source_distance(converter, 9, face), 1e-11)
+        self.assertEqual(len(converter.periodic_seam_faces), 1)
+        self.assertEqual([row["coedge"] for row in converter.pcurve_checks], [3, 9])
+        for row in converter.pcurve_checks:
+            self.assertLessEqual(row["max_deviation_mm"], 1e-8)
 
     def test_a_circle_of_another_radius_reports_the_radial_distance(self):
         for name in ("cylinder", "cone"):
@@ -229,6 +341,123 @@ class BandDeviationTests(unittest.TestCase):
                                    PLACEMENTS["turned, moved and scaled"])
         self.assertGreater(measured[9], 1e-6)
         self.assertGreaterEqual(rows[9]["max_deviation_mm"], .9995 * measured[9])
+
+
+class TiltedRimShellTests(unittest.TestCase):
+    """Closed shells whose rims are tilted by a hair: a level cut of the band would leave a gap to the next face."""
+
+    LEVEL, KEPT = (.5e-6, .9e-6), (1.05e-6, 1.2e-6, 3e-6, 5e-6, 9e-6, 1.1e-5, 1e-4)
+    MATRICES = {
+        "none": None,
+        "turned and moved": (0, 1, 0, 0, 0, 1, 1, 0, 0, 300, -40, 7),
+        "mirrored": (-1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 4, 5),
+        "mirrored along the axis": (1, 0, 0, 0, 1, 0, 0, 0, -1, 3, 4, 5),
+        "turned and mirrored": (0, 1, 0, 0, 0, 1, -1, 0, 0, 300, -40, 7),
+    }
+
+    def solid(self, model):
+        converter = a.CadQueryConverter(model, backend="occt")
+        shape, = converter.convert()
+        self.assertTrue(shape.isValid())
+        self.assertEqual(len(shape.Solids()), 1)
+        return converter, shape
+
+    def for_each_variant(self, check):
+        for off in (*self.LEVEL, *self.KEPT):
+            for middle in (False, True):
+                for cosine in (1., -1.):
+                    for label, matrix in self.MATRICES.items():
+                        with self.subTest(off=off, middle=middle, cosine=cosine, placement=label):
+                            check(off, middle, dict(cosine=cosine, matrix=matrix))
+
+    def check_volume(self, shape, volume, off):
+        # The planes cut the axis at the centres of the circles, so the tilt does not change the volume. A level cut
+        # at the first point does, by up to 1e-7 of it; the integration over the fitted UV curves is good to 2e-9.
+        self.assertAlmostEqual(shape.Volume() / volume, 1., delta=5e-9 if off in self.KEPT else 2e-7)
+
+    def test_a_cylinder_between_two_planes_closes_with_one_or_both_rims_tilted(self):
+        def check(off, middle, options):
+            for tilted in ((0,), (1,), (0, 1)):
+                converter, shape = self.solid(drum([
+                    slanted(height, off if i in tilted else 0., middle=middle, up=i == 0)
+                    for i, height in enumerate((0., HEIGHT))], **options))
+                self.check_volume(shape, math.pi * RADIUS ** 2 * HEIGHT, off)
+                self.assertEqual(len(converter.periodic_seam_faces), off in self.KEPT)
+
+        self.for_each_variant(check)
+
+    def test_two_bands_that_share_a_tilted_rim_close(self):
+        def check(off, middle, options):
+            _, shape = self.solid(drum([slanted(0., 0., up=True), slanted(HEIGHT, off, middle=middle),
+                                        slanted(9., 0.)], **options))
+            self.check_volume(shape, math.pi * RADIUS ** 2 * 9, off)
+
+        self.for_each_variant(check)
+
+    def test_a_reversed_band_with_tilted_rims_closes(self):
+        def check(off, middle, options):
+            _, shape = self.solid(tube(off, middle=middle, **options))
+            self.check_volume(shape, math.pi * (9 - RADIUS ** 2) * HEIGHT, off)
+
+        self.for_each_variant(check)
+
+    def test_a_tolerant_tilted_rim_closes(self):
+        for saved in (2e-6, 7.7e-4):
+            for off in (*self.LEVEL, *self.KEPT):
+                for label in ("none", "turned and moved"):
+                    with self.subTest(saved=saved, off=off, placement=label):
+                        model = drum([slanted(0., 0., up=True), slanted(HEIGHT, off)], matrix=self.MATRICES[label])
+                        _, shape = self.solid(with_tolerant_rim(model, 1, saved))
+                        self.check_volume(shape, math.pi * RADIUS ** 2 * HEIGHT, off)
+
+    def test_a_ring_far_thinner_than_its_radius_closes(self):
+        for gap in (1e-3, 2e-5):
+            for label, matrix in self.MATRICES.items():
+                with self.subTest(gap=gap, placement=label):
+                    _, shape = self.solid(drum([slanted(0., 0., up=True), slanted(gap, 5e-6)], matrix=matrix))
+                    self.assertAlmostEqual(shape.Volume() / (math.pi * RADIUS ** 2 * gap), 1., delta=1e-3)
+
+    def test_a_circle_that_misses_the_cylinder_stays_refused(self):
+        exact, normal = slanted(HEIGHT, 0.)
+        tilted, slope = slanted(HEIGHT, 3e-6)
+        # The level cut leaves the gap open; a tilted circle is compared with the cylinder before the shell is sewn.
+        refusals = {normal: ("geometry.shell_open",), slope: ("geometry.shell_open", "geometry.pcurve_mismatch")}
+        for label, rim, up in (
+                ("wider", replace(exact, major_axis=exact.major_axis * (1 + 5e-6 / RADIUS)), normal),
+                ("narrower", replace(exact, major_axis=exact.major_axis * (1 - 5e-6 / RADIUS)), normal),
+                ("beside the axis", replace(exact, center=exact.center + a.Vec3(5e-6, 0, 0)), normal),
+                ("tilted and wider", replace(tilted, major_axis=tilted.major_axis * (1 + 5e-6 / RADIUS)), slope),
+                ("tilted beside the axis", replace(tilted, center=tilted.center + a.Vec3(5e-6, 0, 0)), slope)):
+            for placement_name, matrix in self.MATRICES.items():
+                with (self.subTest(label, placement=placement_name),
+                      self.assertRaises(a.CadQueryConversionError) as caught):
+                    self.solid(drum([slanted(0., 0., up=True), (rim, up)], matrix=matrix))
+                self.assertIn(caught.exception.code, refusals[up])
+
+
+class TiltedRimOfAnotherSurfaceTests(unittest.TestCase):
+    def test_a_cone_and_an_elliptic_cylinder_are_cut_level_up_to_ten_times_the_resolution(self):
+        # A tilted circle does not lie on a cone, so there is no source circle to keep. The seam that keeps the rims
+        # of a cylinder is made for a circular one.
+        cone_surface, upper = SURFACES["cone"]
+        for name, surface, radius, ratio, off, accepted in (
+                (name, *shape, off, accepted)
+                for name, shape in (("cone", (cone_surface, upper, 1.)),
+                                    ("elliptic cylinder", (replace(cylinder(RADIUS), ratio=.5), RADIUS, .5)))
+                for off, accepted in ((3e-6, True), (7e-6, True), (1.3e-5, False))):
+            rim = replace(slanted(HEIGHT, off, radius=radius)[0], ratio=ratio)
+            source = bounded_face(surface, [circle(0., RADIUS, ratio=ratio), rim])
+            with self.subTest(name, off=off):
+                if not accepted:
+                    with self.assertRaisesRegex(a.CadQueryConversionError, "not an isocurve"):
+                        convert(source)
+                    continue
+                converter, face = convert(source)
+                self.assertEqual(converter.periodic_seam_faces, [])
+                self.assertEqual(len(face.Edges()), 3)
+                row = converter.pcurve_checks[1]
+                self.assertGreater(row["max_deviation_mm"], .99 * off)
+                self.assertEqual(row["tolerance_mm"], 1e-6)
 
 
 class BandWithoutARowTests(unittest.TestCase):

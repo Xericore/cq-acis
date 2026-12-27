@@ -103,7 +103,10 @@ the unchanged cylinder, every source 3D curve, oriented trim coverage (including
 periodic splits), retained source vertices, both seam uses, and curve-on-surface
 deviation at the original model precision. It does not apply general face healing
 or reinterpret saved/tolerant pcurves. A kernel repair that reverses source
-traversal, including the currently unqualified mirrored case, is rejected.
+traversal is rejected. Under a mirroring placement a band that looks away from
+the axis qualifies only between two complete ordinary sections: the mirror turns
+both rims against the surface normal, and they are turned back together before
+the seam is added.
 `periodic_seam_faces` records the source face, loops, edges and validation bounds.
 
 The UV curve of a generator or of a circular section is a straight line of the
@@ -139,9 +142,19 @@ A cylinder or cone band between two full circles is cut from its surface at the
 heights of the two circles, so an isocircle replaces each source circle.
 `pcurve_checks` holds one row per rim with the largest distance measured between
 the unchanged source circle and that isocircle, and the model resolution as its
-limit. The band also accepts a rim whose height varies by up to ten times the
-model resolution; its row then reports a deviation above the limit. A rim whose
-check does not finish has no row.
+limit. A rim whose check does not finish has no row.
+
+A rim can be tilted against the axis by so little that its circle still lies on
+the cylinder. On a circular cylinder the level cut replaces such a rim only when
+it stays within the model resolution of it, measured at nine points. Otherwise
+the face keeps both source circles and gets a chart seam, as with larger tilts,
+because a plane or a torus bend beside it keeps them too and the shell would stay
+open. A cone or a coaxial torus band beside it is cut level itself, so a shell in
+which one shares such a rim with the cylinder stays open. On a cone or an elliptic
+cylinder
+the band is cut level while the height of a rim varies by up to ten times the
+model resolution; its row can then report a deviation above the limit. A rim
+beyond that is refused.
 
 A circular cylinder or cone band with holes gets its seam on a generator that
 keeps clear of every source vertex and every hole. Holes at different heights
