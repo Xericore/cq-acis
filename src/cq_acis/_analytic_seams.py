@@ -2,8 +2,9 @@
 
 ``periodic_seam_face`` extends this to circular cylinder and cone faces with any loop count and any
 boundary curve (two opposite rim windings plus non-winding holes), with a seam parameter clear of every source
-vertex and hole. When the holes together cover the full turn, the seam crosses some of them instead. A face it does
-not qualify stays ``geometry.face_invalid``.
+vertex and hole. When the holes together cover the full turn, the seam crosses some of them instead. A cutout that
+touches a rim in a vertex is stored in the loop of the rim; it is taken for the hole it is when the loop as stored is
+refused. A face it does not qualify stays ``geometry.face_invalid``.
 """
 from __future__ import annotations
 
@@ -25,10 +26,11 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     """Add a chart seam by the default cut, or by ``periodic_seam_face`` when the default cut fails.
 
     A source the default cut refuses with an error, a saved profile range, and a face ``periodic_seam_face``
-    has already refused are not handed over.
+    has already refused are not handed over. A loop with closed parts is: they were left out when it refused.
     """
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.TopoDS import TopoDS
+    from ._touching_wires import closed_wires
     # The cut works on the edges and vertices of the wires; the qualified seam starts from them as built.
     untouched = tuple(converter.cq.Wire(TopoDS.Wire_s(BRepBuilderAPI_Copy(wire.wrapped, False, False).Shape()))
                       for wire in wires)
@@ -39,7 +41,8 @@ def cylinder_seam_face(converter, face, loops, wires, geometry, original, placem
     except _CutRefused as refused:
         profile = converter._resolve_geometry(face.surface).profile_range
         saved = profile is not None and (profile.lower is not None or profile.upper is not None)
-        if not saved and len(converter.periodic_seam_refusals) == refusals:
+        if not saved and (len(converter.periodic_seam_refusals) == refusals
+                          or closed_wires([wire.wrapped for wire in untouched]) is not None):
             result = periodic_seam_face(converter, face, loops, untouched, geometry, placement,
                                         default_cut_refused=str(refused))
             if result is not None:
@@ -175,7 +178,8 @@ def _default_cut_face(converter, face, loops, wires, geometry, original, placeme
         raise _CutRefused('no default cut was made')
     result = converter.cq.Face(fixer.Face())
     if check_cut and _seam_on_a_vertex(converter, result, wires):
-        rerouted = periodic_seam_face(converter, face, loops, wires, geometry, placement)
+        # A valid cut goes before the closed parts of a loop; ``cylinder_seam_face`` offers them when it fails.
+        rerouted = periodic_seam_face(converter, face, loops, wires, geometry, placement, closed_parts=False)
         if rerouted is not None:
             return rerouted
     # FixMissingSeam may reverse every wire to give the chart its natural
@@ -478,7 +482,7 @@ class _Refusal(Exception):
 
 
 def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, after_heal=False,
-                       default_cut_refused=None):
+                       default_cut_refused=None, closed_parts=True):
     """Add a chart seam to a circular cylinder/cone face whose boundary has none.
 
     Qualifies only two loops winding once around the axis in opposite senses plus any number of non-winding
@@ -494,6 +498,9 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
 
     Only when the holes leave no such parameter, the seam crosses holes: see ``_crossing_parameter``. Such a face
     must also pass ``_check_boundary_contacts``, and its area must be that of the 3D source loops.
+
+    Only when that is refused and a loop passes one of its vertices twice, its closed parts are tried as loops of
+    their own: see ``_seam_of_closed_parts``. ``closed_parts`` is false for a caller that has a valid face already.
 
     A face bounded by stored fits is first left to ``_heal_approximated_face`` exactly as before: copies of its
     wires wait in ``converter._deferred_periodic_seams`` until ``_face`` calls ``periodic_seam_after_heal``.
@@ -535,19 +542,59 @@ def periodic_seam_face(converter, face, loops, wires, geometry, placement, *, af
             return refuse(reason)
         if default_cut_refused is not None:
             _check_boundary_contacts(converter, wires)
-        # A deferred face already holds the copies taken before the heal ran (and used nowhere else).
-        result, record = _compose_periodic_seam(converter, wires if after_heal else copied(wires), geometry,
-                                                kept_lines(loops))
+        lines = kept_lines(loops)
+        try:
+            result, record = _compose_periodic_seam(converter, copied(wires), geometry, lines)
+        except Exception as refused:
+            found = None
+            if closed_parts:
+                try:
+                    found = _seam_of_closed_parts(converter, loops, copied(wires), geometry, lines)
+                except Exception as error:
+                    handover['closed_parts_refused'] = _reason(error)
+            if found is None:
+                raise
+            result, record = found
+            record['loops_as_stored_refused'] = _reason(refused)
         converter.periodic_seam_faces.append(dict(face=face.index, loops=[loop.index for loop in loops],
             edges=[co.edge.index for loop in loops for co in converter._coedges(loop)],
             method=('periodic chart seam clear of every source vertex and hole; exact-inverse UV curves; '
                     'unchanged oriented 3D curves and complete trim intervals'),
             after_heal=after_heal, **record, **handover))
         return result
-    except _Refusal as refusal:
-        return refuse(str(refusal))
-    except Exception as error:  # OCP Standard_Failure, CadQueryConversionError from a deviation check, ...
-        return refuse(f'{type(error).__name__}: {error}')
+    except Exception as error:  # _Refusal, OCP Standard_Failure, CadQueryConversionError from a deviation check, ...
+        return refuse(_reason(error))
+
+
+def _reason(error):
+    return str(error) if isinstance(error, _Refusal) else f'{type(error).__name__}: {error}'
+
+
+def _seam_of_closed_parts(converter, loops, wires, geometry, lines):
+    """``_compose_periodic_seam`` with every closed part of a loop as a loop of its own; None when no loop has two.
+
+    A cutout that touches a rim in one point is stored in the loop of the rim, which then passes that vertex twice.
+    Where the two are tangent, the validity check cannot tell which edge follows there (``_touching_wires``), and the
+    cutout is not known as a hole that the seam has to miss. With the same edges and vertices in one wire per part, the
+    part that winds around the axis is the rim and the others are holes: every condition on holes applies to them.
+
+    The loops as stored must pass ``_check_boundary_contacts``, the parts must not cross each other, and the area must
+    be that of the 3D source loops. A boundary that uses an edge twice is left alone: its parts can be lines that
+    enclose nothing.
+    """
+    from ._touching_wires import closed_wires
+    edges = [coedge.edge.index for loop in loops for coedge in converter._coedges(loop)]
+    if len(edges) != len(set(edges)):
+        return None
+    found = closed_wires([wire.wrapped for wire in wires])
+    if found is None:
+        return None
+    parts, points = found
+    _check_boundary_contacts(converter, wires)
+    result, record = _compose_periodic_seam(converter, [converter.cq.Wire(wire) for wire in parts], geometry, lines,
+                                            closed_parts=True)
+    record['contact_points'] = points
+    return result, record
 
 
 def periodic_seam_after_heal(converter, face, deferred, healed):
@@ -1050,7 +1097,11 @@ def _line_span(line, chart, clearance):
     return min(us) - half, max(us) + half
 
 
-def _compose_periodic_seam(converter, wires, geometry, lines=()):
+def _compose_periodic_seam(converter, wires, geometry, lines=(), closed_parts=False):
+    """The seamed face of ``wires`` and its record.
+
+    ``closed_parts``: the wires are closed parts of the source loops, which passed ``_check_boundary_contacts``.
+    """
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.BRepTools import BRepTools_WireExplorer
     from OCP.Geom import Geom_RectangularTrimmedSurface
@@ -1064,6 +1115,7 @@ def _compose_periodic_seam(converter, wires, geometry, lines=()):
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS, TopoDS_Face
     from OCP.gp import gp_Vec2d
+    from ._touching_wires import separated_face, wires_cross_nowhere
 
     two_pi = 2 * math.pi
     surface = geometry.surface
@@ -1163,7 +1215,7 @@ def _compose_periodic_seam(converter, wires, geometry, lines=()):
         theta = _crossing_parameter(loops, holes, chart, clearance, inside)
     if theta is None:
         raise _Refusal('no seam parameter clear of every source vertex' + (', hole and contact line' if lines else ' and hole'))
-    if crossing:
+    if crossing and not closed_parts:
         _check_boundary_contacts(converter, wires)
 
     crossed = 0
@@ -1216,15 +1268,25 @@ def _compose_periodic_seam(converter, wires, geometry, lines=()):
     result = converter.cq.Face(TopoDS.Face_s(faces[0]))
     try:
         _settle_seam(converter, result, surface, theta, 1 + crossed)
+        if closed_parts:
+            # The contact check of the source loops leaves a crossing within one loop to the validity check, and that
+            # one does not see it between two wires.
+            if not wires_cross_nowhere(result.wrapped):
+                raise ValueError('the closed parts of a loop cross each other')
+            # ComposeShell joins loops that share a vertex again.
+            separated = separated_face(converter, result)
+            result = result if separated is None else separated[0]
         proof = _check_periodic_seam(converter, result, surface, sources, natural, len(holes), clearance,
                                      widest, [v for wire in wires for v in wire.Vertices()], crossed=crossed)
-        if crossing:
+        if crossing or closed_parts:
             # A check that uses neither the UV curves nor their samples. A wrong count of the crossings shows in the
             # faces, seam pieces and wires above, not in the area.
             expected = _source_loop_area(sources, surface, natural)
             if not abs(proof['area_mm2'] - expected) <= _LOOP_AREA_TOLERANCE * expected:
                 raise ValueError(f"the area {proof['area_mm2']!r} is not that of the source loops {expected!r}")
-            proof.update(holes_on_the_seam=crossed, source_loop_area_mm2=expected)
+            proof.update(source_loop_area_mm2=expected)
+        if crossing:
+            proof.update(holes_on_the_seam=crossed)
     except ValueError as error:
         raise _Refusal(f'seam verification: {error}') from error
     proof.update(surface='cone' if chart.cone else 'cylinder', holes=len(holes), seam_parameter=theta,

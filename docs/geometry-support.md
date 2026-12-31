@@ -168,6 +168,19 @@ and the area of the face must equal the area computed from the 3D source loops.
 `seam_edges` and `source_loop_area_mm2`. When the widest gap that is left would
 cross a hole more than twice, the face is refused.
 
+A cutout can touch a rim of such a band in one vertex, and the source then stores
+the cutout in the loop of the rim. Where the two are tangent, the seamed face is
+often refused, because the kernel's wire check depends on rounding there. Only
+after that refusal the closed parts of the loop are taken as loops of their own,
+with the same edges and vertices: the part that winds around the axis is the rim,
+the others are holes that the seam has to miss. All conditions and checks above
+apply, the loops as stored must not overlap or touch each other, and the area must
+be that of the 3D source loops. In the seamed face no two edges may meet outside a
+common vertex as far as the kernel's check can tell (it can miss a crossing of about
+0.001 mm), also when they belong to two loops. A valid default cut is kept. A loop that uses an edge twice, falls apart in more than one way or crosses itself is
+not built from its closed parts. `periodic_seam_faces` then records the
+`contact_points` and `loops_as_stored_refused`, the first refusal.
+
 ## Sewing at the model resolution (unreleased)
 
 Faces are sewn at OCCT's default tolerance, 1e-6 mm. The repair of a face on a
@@ -197,13 +210,14 @@ saved tolerance is not used.
 A hole can touch the outer boundary of its face, or another hole, in one point,
 and the source can store both as one loop that passes the shared vertex twice.
 Where the curves are tangent there, the kernel's wire check depends on rounding
-and on the edge listed first, and it can call a closed and oriented shell
-invalid. Only after such a refusal, each closed part of the loop gets a wire of
-its own with the same edges, curves, vertices and tolerances, and the faces are
-sewn once more. The rebuilt face has to be valid with the same area, and the
-shell passes the same checks as before. A slit, or a loop that falls apart in
-more than one way, is left as it is. `touching_wire_faces` records the source
-shell and face, the number of wires and the contact points. If the second
+and on the edge listed first, and it can call a right face or a closed and
+oriented shell invalid. Only after such a refusal, each closed part of the loop
+gets a wire of its own with the same edges, curves, vertices and tolerances, and
+the faces of a shell are sewn once more. The rebuilt face has to be valid with the
+same area, and the shell passes the same checks as before. A slit, a loop that
+crosses itself, or one that falls apart in more than one way, is left as it is.
+`touching_wire_faces` records the source face, the number of wires, the contact
+points and, when the shell was refused, the shell. If the second
 attempt is refused too, the first refusal is reported, with the second one as
 its cause.
 

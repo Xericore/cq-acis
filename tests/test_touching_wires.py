@@ -547,6 +547,9 @@ class SeparationTests(unittest.TestCase):
             'loop outside the boundary': [[*BOX, *hole((0, -1), P, 1.)]],
             'loop that runs with the boundary': [[*BOX, hole((0, 1), P, 1.)[0].Reversed()]],
             'hole that leaves the boundary': [[*BOX, *path(P, vertex((1, 6, 0)), vertex((-1, 6, 0)), P)]],
+            # As two wires the kernel accepts it.
+            'hole with a corner through the side': [
+                [*BOX, *path(P, vertex((-1, 3, 0)), vertex((HALF + .01, 2, 0)), P)]],
         }
         for name, wires in cases.items():
             with self.subTest(name=name):

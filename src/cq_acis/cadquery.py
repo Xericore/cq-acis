@@ -410,7 +410,7 @@ class CadQueryConverter:
         # (_nonmanifold_split), and refusals.
         self.nonmanifold_splits: list[dict] = []
         self.nonmanifold_split_refusals: list[dict] = []
-        # Faces of an invalid shell whose self-touching wire was separated (_touching_wires).
+        # Invalid faces, and faces of an invalid shell, whose self-touching wire was separated (_touching_wires).
         self.touching_wire_faces: list[dict] = []
         # Shells sewn again in source pairs at their four-coedge edges (_paired_rings), and refusals.
         self.paired_ring_shells: list[dict] = []
@@ -3717,6 +3717,12 @@ class CadQueryConverter:
             reordered = self._bspline_face_from_outer_loop(face, surface, loops, placement)
             if reordered is not None:
                 result = reordered
+        if not result.isValid():
+            # Fallback only: the boundary may be right and touch itself in a vertex. The verdict on such a wire depends on
+            # rounding, so a face that was valid when built can be invalid once it is reversed.
+            from ._touching_wires import separate_touching_wires
+            ((_, result),), records = separate_touching_wires(self, [(face.index, result)])
+            self.touching_wire_faces.extend(records)
         if not result.isValid():
             return None
         if healed and self._loop_senses_kept:

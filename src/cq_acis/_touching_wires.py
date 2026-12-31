@@ -17,10 +17,15 @@ again. A face stays as it is when
 * a wire is not one closed chain in the chart of the face, in the order in which it lists its edges;
 * a wire uses an edge twice that is not a chart seam (a slit), or an edge that bounds no side;
 * two contact points alternate along a wire, so that it falls apart in more than one way;
+* a wire crosses itself: the validity check compares the edges of one wire, not those of two;
 * the rebuilt face is not valid, or its area differs.
 
 A chart seam also passes a vertex twice, but at different surface parameters, so it separates nothing. The shell is sewn
 again and has to pass the unchanged checks; otherwise the first refusal is reported.
+
+``closed_wires`` does the same for the wires of a cylinder or cone band that has no chart seam yet
+(``_analytic_seams.periodic_seam_face``): there the rim itself is a full turn, and a cutout touches it. The parts are
+wires of their own from the start, so the seamed face has to pass ``wires_cross_nowhere``.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ def separate_touching_wires(converter, built):
     rebuilt, records = [], []
     for index, shape in built:
         try:
-            found = _separated(converter, shape)
+            found = separated_face(converter, shape)
         except Exception:  # OCP raises unrelated Standard_* classes; the face stays as it is.
             found = None
         if found is not None:
@@ -58,11 +63,11 @@ def _children(shape):
     return found
 
 
-def _separated(converter, shape):
+def separated_face(converter, shape):
     """``(face, number of wires, contact points)``, or ``None`` for a face that stays as it is."""
     from OCP.BRep import BRep_Builder, BRep_Tool
     from OCP.TopAbs import TopAbs_WIRE
-    from OCP.TopoDS import TopoDS, TopoDS_Wire
+    from OCP.TopoDS import TopoDS
     face = TopoDS.Face_s(shape.wrapped)
     builder = BRep_Builder()
     result = TopoDS.Face_s(face.EmptyCopied())
@@ -78,13 +83,10 @@ def _separated(converter, shape):
         if len(parts) == 1:
             builder.Add(result, wire)
             continue
+        if not _crosses_nowhere(wire, face):
+            return None
         for part in parts:
-            new = TopoDS_Wire()
-            builder.MakeWire(new)
-            for k in part:
-                builder.Add(new, chain[k][0])
-            new.Closed(True)
-            builder.Add(result, new)
+            builder.Add(result, _wire_of(chain[k][0] for k in part))
         for part in parts[:-1]:
             point = BRep_Tool.Pnt_s(chain[part[0]][1])
             points.append((point.X(), point.Y(), point.Z()))
@@ -97,6 +99,29 @@ def _separated(converter, shape):
     if not (math.isfinite(after) and after > 0 and abs(after - before) <= AREA_AGREEMENT * before):
         return None
     return candidate, count, points
+
+
+def _wire_of(edges):
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Wire
+    builder, wire = BRep_Builder(), TopoDS_Wire()
+    builder.MakeWire(wire)
+    for edge in edges:
+        builder.Add(wire, edge)
+    wire.Closed(True)
+    return wire
+
+
+def _crosses_nowhere(wire, face):
+    from OCP.BRepCheck import BRepCheck_NoError, BRepCheck_Wire
+    from OCP.TopoDS import TopoDS, TopoDS_Edge
+    return BRepCheck_Wire(TopoDS.Wire_s(wire)).SelfIntersect(
+        TopoDS.Face_s(face), TopoDS_Edge(), TopoDS_Edge(), False) == BRepCheck_NoError
+
+
+def wires_cross_nowhere(face):
+    """Whether no two edges of ``face`` meet outside a common vertex: the check of one wire, over the edges of all."""
+    return _crosses_nowhere(_wire_of(edge for wire in _children(face) for edge in _children(wire)), face)
 
 
 def _chain(wire, face):
@@ -156,6 +181,58 @@ def _closed_parts(chain, face):
     if len(parts) != size - len(set(starts)) + 1:
         return None
     return parts
+
+
+def closed_wires(wires):
+    """``(wires, contact points)`` with a wire of its own for each closed part of a boundary without a chart seam.
+
+    Told by the shared vertices alone, whatever the order in which a wire lists its edges: a rim that winds once around
+    the axis and a cutout that touches it in a vertex come out as two wires. ``None`` when no wire passes a vertex
+    twice, or when one falls apart in more than one way or not at all.
+    """
+    from OCP.BRep import BRep_Tool
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    from OCP.TopoDS import TopoDS
+    found, points = [], []
+    for wire in wires:
+        edges, vertices, ends = [TopoDS.Edge_s(child) for child in _children(wire)], TopTools_IndexedMapOfShape(), []
+        for edge in edges:
+            first, last = TopExp.FirstVertex_s(edge, True), TopExp.LastVertex_s(edge, True)
+            if first.IsNull() or last.IsNull():
+                return None
+            ends.append((vertices.Add(first), vertices.Add(last)))
+        parts = _simple_rings(ends)
+        # Rings that share no edge are the only ones there are when their number is that of the independent rings.
+        if parts is None or len(parts) != len(edges) - vertices.Extent() + 1:
+            return None
+        if len(parts) == 1:
+            found.append(wire)
+            continue
+        found.extend(_wire_of(edges[k] for k in part) for part in parts)
+        starts = [start for start, _ in ends]
+        for k in sorted(set(starts)):
+            if starts.count(k) > 1:
+                point = BRep_Tool.Pnt_s(TopoDS.Vertex_s(vertices.FindKey(k)))
+                points.append((point.X(), point.Y(), point.Z()))
+    return (found, points) if points else None
+
+
+def _simple_rings(ends):
+    """The edges, given by ``(start, end)``, as rings that pass no vertex twice; ``None`` when a walk does not close."""
+    left, rings, path = set(range(len(ends))), [], []
+    while left:
+        at = ends[path[-1]][1] if path else ends[min(left)][0]
+        following = min((k for k in left if ends[k][0] == at), default=None)
+        if following is None:
+            return None
+        left.remove(following)
+        path.append(following)
+        begin = next((i for i, k in enumerate(path) if ends[k][0] == ends[following][1]), None)
+        if begin is not None:
+            rings.append(path[begin:])
+            del path[begin:]
+    return rings if not path else None
 
 
 def _area(face):
