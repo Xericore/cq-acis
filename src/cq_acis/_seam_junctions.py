@@ -58,11 +58,12 @@ def split_seam_junctions(converter, shell, faces, built, checks, sewn_before):
     (as sewn by the existing path); ``checks`` is ``len(converter.shell_closure_checks)`` before the existing path's
     shell checks, and ``sewn_before`` is ``len(converter._sewn_faces)`` before the shell was sewn.
     """
-    failed = len(converter.shell_closure_checks)
+    failed, restored = len(converter.shell_closure_checks), len(converter.same_range_edges)
     try:
         components, splits = _attempt(converter, shell, faces, built, sewn_before)
     except Exception as error:  # _Refused, CadQueryConversionError, OCC Standard_Failure: all refuse
         del converter.shell_closure_checks[failed:]
+        del converter.same_range_edges[restored:]
         reason = str(error) if isinstance(error, _Refused) else f"{type(error).__name__}: {error}"
         facts = error.facts if isinstance(error, _Refused) else {}
         converter.seam_junction_refusals.append({"shell": shell.index, "reason": reason, **facts})

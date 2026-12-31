@@ -47,6 +47,7 @@ def components_in_source_pairs(converter, shell, faces, built, rings, result, be
     first = [entries[start:] for entries, start in zip(lists, before)]
     for entries, start in zip(lists, before):
         del entries[start:]
+    restored = len(converter.same_range_edges)
     try:
         pairs, around = source_pairs(converter, faces, rings)
         sewn = converter._sew(_sew_pairs(converter, built, pairs))
@@ -61,6 +62,7 @@ def components_in_source_pairs(converter, shell, faces, built, rings, result, be
     except Exception as error:  # _Refused, CadQueryConversionError, OCC Standard_Failure
         for entries, start, kept in zip(lists, before, first):
             entries[start:] = kept
+        del converter.same_range_edges[restored:]
         reason = str(error) if isinstance(error, _Refused) else f"{type(error).__name__}: {error}"
         converter.paired_ring_refusals.append({"shell": shell.index, "edges": edges, "reason": reason})
         return None

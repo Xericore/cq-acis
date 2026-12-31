@@ -177,8 +177,9 @@ the others are holes that the seam has to miss. All conditions and checks above
 apply, the loops as stored must not overlap or touch each other, and the area must
 be that of the 3D source loops. In the seamed face no two edges may meet outside a
 common vertex as far as the kernel's check can tell (it can miss a crossing of about
-0.001 mm), also when they belong to two loops. A valid default cut is kept. A loop that uses an edge twice, falls apart in more than one way or crosses itself is
-not built from its closed parts. `periodic_seam_faces` then records the
+0.001 mm), also when they belong to two loops. A valid default cut is kept. A loop
+that uses an edge twice, falls apart in more than one way or crosses itself is not
+built from its closed parts. `periodic_seam_faces` then records the
 `contact_points` and `loops_as_stored_refused`, the first refusal.
 
 ## Sewing at the model resolution (unreleased)
@@ -204,6 +205,24 @@ every face, and its result passes the same incidence, closure and orientation
 checks. `resewn_shells` then records `basis: "tolerant_edges"` with the
 tolerance. A source shell with a free edge is never sewn wider, and a larger
 saved tolerance is not used.
+
+## Edges that sewing leaves without their range flag (unreleased)
+
+Sewing merges the edges of two faces and lets the kernel confirm that the curves of
+the merged edge share one parameter range and run together. For a B-spline UV curve
+that is only C0, such as a line and an arc in one curve, the kernel can raise an
+exception when a knot is zero, for example at the end of the range. Sewing goes on
+and marks the edge as confirmed, but not its range. The validity check refuses that
+pair of flags whatever the geometry is, and with it the whole shell.
+
+Only for a shell that was refused as invalid, the missing flag is set when it is
+true for every such edge: each UV curve has exactly the range of the 3D curve, and
+stays within the edge's own tolerance of it. The distance is measured at every knot
+of the curves and of the surface and at 21 points between two of them, because the
+kernel's 23 points for the whole edge can miss a kink. No curve, range or tolerance
+changes, and the shell has to pass the same checks as before. Otherwise it is left as
+it was sewn and stays refused. `same_range_edges` records the source shell and, for
+each edge, the largest distance and the tolerance.
 
 ## Holes that touch the boundary of their face (unreleased)
 

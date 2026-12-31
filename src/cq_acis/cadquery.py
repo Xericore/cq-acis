@@ -412,6 +412,8 @@ class CadQueryConverter:
         self.nonmanifold_split_refusals: list[dict] = []
         # Invalid faces, and faces of an invalid shell, whose self-touching wire was separated (_touching_wires).
         self.touching_wire_faces: list[dict] = []
+        # Edges that sewing left without their range flag (_sewn_ranges).
+        self.same_range_edges: list[dict] = []
         # Shells sewn again in source pairs at their four-coedge edges (_paired_rings), and refusals.
         self.paired_ring_shells: list[dict] = []
         self.paired_ring_refusals: list[dict] = []
@@ -4235,8 +4237,12 @@ class CadQueryConverter:
 
     def _closed_components(self, shell, faces, result):
         """The closed shells that sewing made of the faces of one source shell."""
+        restored = []
         if not result.isValid():
-            raise CadQueryConversionError(f"shell ${shell.index}: shell is invalid")
+            from ._sewn_ranges import restore_same_range
+            restored = restore_same_range(result)
+            if not restored:
+                raise CadQueryConversionError(f"shell ${shell.index}: shell is invalid")
 
         # An ACIS shell can be non-manifold at an edge. OCP sewing represents
         # such a result as a Compound of independently closed Shells rather
@@ -4267,6 +4273,7 @@ class CadQueryConverter:
                     f"shell ${shell.index}: component {component_index} is invalid"
                 )
             self._check_shell_closure(component, shell.index, component_index)
+        self.same_range_edges.extend({"shell": shell.index, **record} for record in restored)
         return components
 
     def _sew(self, built, tolerance=None):
