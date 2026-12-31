@@ -217,12 +217,15 @@ pair of flags whatever the geometry is, and with it the whole shell.
 
 Only for a shell that was refused as invalid, the missing flag is set when it is
 true for every such edge: each UV curve has exactly the range of the 3D curve, and
-stays within the edge's own tolerance of it. The distance is measured at every knot
-of the curves and of the surface and at 21 points between two of them, because the
-kernel's 23 points for the whole edge can miss a kink. No curve, range or tolerance
-changes, and the shell has to pass the same checks as before. Otherwise it is left as
-it was sewn and stays refused. `same_range_edges` records the source shell and, for
-each edge, the largest distance and the tolerance.
+stays within 0.000001 mm of it, the default sewing tolerance, or within the edge's own
+tolerance if that is smaller. A larger tolerance of the edge does not count, because
+sewing raises it to the distance it measured when the curves run at different speeds.
+The distance is measured at every knot of the curves and of the surface and at 21
+points between two of them, because the kernel's 23 points for the whole edge can miss
+a kink. No curve, range or tolerance changes, and the shell has to pass the same
+checks as before. Otherwise it is left as it was sewn and stays refused.
+`same_range_edges` records the source shell and, for each edge, the largest distance
+and the limit.
 
 ## Holes that touch the boundary of their face (unreleased)
 

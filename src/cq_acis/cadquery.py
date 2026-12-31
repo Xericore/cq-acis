@@ -4240,7 +4240,7 @@ class CadQueryConverter:
         restored = []
         if not result.isValid():
             from ._sewn_ranges import restore_same_range
-            restored = restore_same_range(result)
+            restored = restore_same_range(result, _DEFAULT_SEWING_TOLERANCE)
             if not restored:
                 raise CadQueryConversionError(f"shell ${shell.index}: shell is invalid")
 

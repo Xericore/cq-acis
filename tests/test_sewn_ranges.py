@@ -10,7 +10,8 @@ from collections import Counter
 from unittest import mock
 
 from cq_acis import CadQueryConversionError, CadQueryConverter, _occt_shapes as occt
-from cq_acis._sewn_ranges import METHOD, restore_same_range
+from cq_acis._sewn_ranges import METHOD, _largest_distance, restore_same_range
+from cq_acis.cadquery import _DEFAULT_SEWING_TOLERANCE as LIMIT
 from test_nonmanifold_split import LUMP, PLACEMENT, explore, face_side_effect, topology_model
 
 HEIGHT, VOLUME = 2., 2. * (1. + math.pi / 4)
@@ -32,17 +33,22 @@ PATH = LINE + ARC, [(-2., 3), (-1., 2), (0., 3)]
 SPIKE, FROM, TO = .01, -1.54, -1.51
 
 
-def with_spike(middle):
+def out_of_step(middle):
+    """The path with the knot between the line and the arc at another parameter."""
+    return PATH[0], [(-2., 3), (middle, 2), (0., 3)]
+
+
+def with_spike(middle, size=SPIKE):
     """The path with a spike in its line: with a knot at the tip, or without one when the tip is in the ``middle``."""
     a, b, c = FROM, (FROM + TO) / 2, TO
 
     def at(t, off=0.):
         return (t + 2., off), 1.
     if middle:  # The two knots lie on the path, the pole between them does not.
-        poles = [at(a), at(b, 2 * SPIKE), at(c)]
+        poles = [at(a), at(b, 2 * size), at(c)]
         knots = [(a, 2), (c, 2)]
     else:
-        poles = [at(a), at((a + b) / 2, SPIKE / 2), at(b, SPIKE), at((b + c) / 2, SPIKE / 2), at(c)]
+        poles = [at(a), at((a + b) / 2, size / 2), at(b, size), at((b + c) / 2, size / 2), at(c)]
         knots = [(a, 2), (b, 2), (c, 2)]
     return ([at(-2.), at((a - 2.) / 2), *poles, at((c - 1.) / 2), *ARC], [(-2., 3), *knots, (-1., 2), (0., 3)])
 
@@ -130,6 +136,15 @@ def prism(**changed):
     faces = {BOTTOM: end_face(0., False), TOP: end_face(HEIGHT, True), FRONT: front_face(), BACK: wall(B, C),
              LEFT: wall(C, A)}
     return {**faces, **{globals()[name]: face for name, face in changed.items()}}
+
+
+def scaled(faces, size):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.TopoDS import TopoDS
+    from OCP.gp import gp_Pnt, gp_Trsf
+    scale = gp_Trsf()
+    scale.SetScale(gp_Pnt(0, 0, 0), size)
+    return {key: TopoDS.Face_s(BRepBuilderAPI_Transform(face, scale, True).Shape()) for key, face in faces.items()}
 
 
 def mirrored(faces):
@@ -227,12 +242,13 @@ class SewnRangeTests(unittest.TestCase):
                 for record in c.same_range_edges:
                     self.assertEqual((record['shell'], record['method']), (2, METHOD))
                     self.assertLess(record['distance_mm'], 1e-12)
-                    self.assertGreaterEqual(record['tolerance_mm'], 1e-7)
+                    self.assertGreaterEqual(record['limit_mm'], 1e-7)
+                    self.assertLessEqual(record['limit_mm'], LIMIT)
 
     def test_a_shell_without_the_defect_is_not_touched(self):
         from ocp_helpers import make_box
         c = CadQueryConverter(topology_model(LOOPS)[0], backend='occt')
-        self.assertEqual(restore_same_range(c.cq.Shape.cast(make_box(1, 2, 3))), [])
+        self.assertEqual(restore_same_range(c.cq.Shape.cast(make_box(1, 2, 3)), LIMIT), [])
         shifted = PATH[0], [(knot + 5., count) for knot, count in PATH[1]]
         faces = prism(BOTTOM=end_face(0., False, shifted, shifted), TOP=end_face(HEIGHT, True, shifted, shifted),
                       FRONT=front_face(shifted))
@@ -278,7 +294,7 @@ class SewnRangeTests(unittest.TestCase):
                 BRep_Builder().UpdateEdge(seam, item.PCurve(), second, item.Surface(), item.Location(), 1e-7)
                 BRep_Builder().Range(seam, 0., 2.)
                 BRep_Builder().SameRange(seam, False)
-                self.assertEqual(len(restore_same_range(occt.Shape.cast(shape))), restored)
+                self.assertEqual(len(restore_same_range(occt.Shape.cast(shape), LIMIT)), restored)
                 self.assertEqual(BRep_Tool.SameRange_s(seam), bool(restored))
 
     def test_unequal_ranges_are_refused(self):
@@ -297,22 +313,94 @@ class SewnRangeTests(unittest.TestCase):
             with self.subTest(by=by):
                 self.assert_refused(prism(), longer(by))
 
-    def test_the_bound_is_the_tolerance_of_the_edge(self):
-        """The same spike of .01 mm within a tolerance that the edge carries, and just above it."""
+    def test_curves_that_run_out_of_step_are_refused(self):
+        """One face uses the same path at another speed. Sewing raises the tolerance of the edge to the distance."""
+        from OCP.BRep import BRep_Tool
+        for middle in (-1.1, -1.5):
+            path = out_of_step(middle)
+            for name, face in (('BOTTOM', end_face(0., False, path, path)), ('TOP', end_face(HEIGHT, True, path, path)),
+                               ('FRONT', front_face(path))):
+                self.assertTrue(occt.Shape.cast(face).isValid())
+                for size in (1., 200.):
+                    for place in (dict, mirrored, moved):
+                        with self.subTest(middle=middle, face=name, size=size, place=place.__name__):
+                            c, error, sewn = self.convert(place(scaled(prism(**{name: face}), size)))
+                            self.assertIsInstance(error, CadQueryConversionError)
+                            self.assertIn('shell is invalid', str(error))
+                            self.assertEqual(c.same_range_edges, [])
+                            half = [edge for edge in edges_of(sewn[0]) if not BRep_Tool.SameRange_s(edge)]
+                            self.assertTrue(half)
+                            self.assertGreater(max(map(BRep_Tool.Tolerance_s, half)), .1 * size)
+
+    def test_the_shell_is_built_at_another_size(self):
+        """The control of the test above: the same sizes and placements with curves in step."""
+        for size in (.01, 200.):
+            for place in (dict, mirrored, moved):
+                with self.subTest(size=size, place=place.__name__):
+                    c, solid, _ = self.convert(place(scaled(prism(), size)))
+                    self.assertNotIsInstance(solid, Exception, solid)
+                    self.assertAlmostEqual(volume(solid.wrapped) / size ** 3, VOLUME, places=6)
+                    self.assertEqual(len(c.same_range_edges), 2)
+
+    def test_the_bound_is_the_sewing_tolerance(self):
+        """A spike below and above it, on an edge whose own tolerance is far wider."""
         from OCP.BRep import BRep_Tool
 
-        def with_tolerance(value):
+        def widen(shape):
+            for edge in edges_of(shape):
+                if not BRep_Tool.SameRange_s(edge):
+                    edge.TShape().Tolerance(.05)
+        for size, built in ((.9 * LIMIT, True), (1.1 * LIMIT, False)):
+            with self.subTest(size=size):
+                faces = prism(TOP=end_face(HEIGHT, True, with_spike(True, size)))
+                if not built:
+                    self.assert_refused(faces, widen)
+                    continue
+                c, solid, _ = self.convert(faces, widen)
+                self.assertNotIsInstance(solid, Exception, solid)
+                self.assertAlmostEqual(max(record['distance_mm'] for record in c.same_range_edges), size, places=9)
+                self.assertEqual({record['limit_mm'] for record in c.same_range_edges}, {LIMIT})
+
+    def test_a_tighter_tolerance_of_the_edge_counts(self):
+        from OCP.BRep import BRep_Tool
+
+        def tighten(value):
             def change(shape):
                 for edge in edges_of(shape):
                     if not BRep_Tool.SameRange_s(edge):
                         edge.TShape().Tolerance(value)
             return change
-        faces = prism(TOP=end_face(HEIGHT, True, with_spike(True)))
-        c, solid, _ = self.convert(faces, with_tolerance(1.01 * SPIKE))
+        faces = prism(TOP=end_face(HEIGHT, True, with_spike(True, .5 * LIMIT)))
+        c, solid, _ = self.convert(faces, tighten(.6 * LIMIT))
         self.assertNotIsInstance(solid, Exception, solid)
-        self.assertAlmostEqual(max(record['distance_mm'] for record in c.same_range_edges), SPIKE, places=9)
-        self.assertEqual({record['tolerance_mm'] for record in c.same_range_edges}, {1.01 * SPIKE})
-        self.assert_refused(faces, with_tolerance(.99 * SPIKE))
+        self.assertEqual({record['limit_mm'] for record in c.same_range_edges}, {.6 * LIMIT})
+        self.assert_refused(faces, tighten(.4 * LIMIT))
+
+    def test_a_range_without_a_measurable_length_is_refused(self):
+        """An endless range has no samples that prove anything, and an empty one has none at all."""
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+        from OCP.Geom import Geom_Line, Geom_Plane
+        from OCP.Geom2d import Geom2d_Line
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.gp import gp_Dir, gp_Dir2d, gp_Pln, gp_Pnt, gp_Pnt2d
+        for first, last, distance in ((0., 1., 0.), (0., 0., math.inf), (1., 0., math.inf), (-2e100, 2e100, math.inf),
+                                      (0., math.inf, math.inf), (math.nan, 1., math.inf)):
+            with self.subTest(first=first, last=last):
+                edge = BRepBuilderAPI_MakeEdge(Geom_Line(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 0., 1.).Edge()
+                plane = Geom_Plane(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)))
+                line = Geom2d_Line(gp_Pnt2d(0, 0), gp_Dir2d(1, 0))
+                BRep_Builder().UpdateEdge(edge, line, plane, TopLoc_Location(), 1e-7)
+                for item in edge.TShape().Curves():
+                    item.SetRange(first, last)
+                self.assertEqual(_largest_distance(edge), distance)
+
+    def test_a_check_that_raises_leaves_the_flags_off(self):
+        c = CadQueryConverter(topology_model(LOOPS)[0], backend='occt')
+        sewn = c._sew([(key, c.cq.Face(face)) for key, face in prism().items()])
+        with mock.patch.object(type(sewn), 'isValid', side_effect=RuntimeError('Standard_Failure')):
+            self.assertEqual(restore_same_range(sewn, LIMIT), [])
+        self.assertEqual(flags(sewn.wrapped), HALF_SET)
 
     def test_another_defect_in_the_shell_stays_refused(self):
         """The edges qualify, the shell does not: it is left as it was sewn."""
@@ -346,7 +434,7 @@ class SewnRangeTests(unittest.TestCase):
         for degenerated, restored in ((True, 2), (False, 0)):
             with self.subTest(degenerated=degenerated):
                 edge, compound = together(degenerated)
-                self.assertEqual(len(restore_same_range(occt.Shape.cast(compound))), restored)
+                self.assertEqual(len(restore_same_range(occt.Shape.cast(compound), LIMIT)), restored)
                 self.assertEqual((BRep_Tool.SameRange_s(edge), BRep_Tool.SameParameter_s(edge)), (False, False))
                 self.assertEqual(flags(compound)[False, True], 2 - restored)
 
